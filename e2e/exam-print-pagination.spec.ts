@@ -100,4 +100,16 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
   expect(font.size).toBe("14px");
   expect(font.directions).toBe("14px");
 
+  // Choices run down the columns: A above B on the left, C above D on the right.
+  const box = async (text: string) =>
+    (await print.getByText(text).first().boundingBox())!;
+  const [a, b, c, d] = await Promise.all(
+    ["first choice", "second choice", "third choice", "fourth choice"].map(box),
+  );
+  expect(b.x).toBeCloseTo(a.x, 0);
+  expect(b.y).toBeGreaterThan(a.y);
+  expect(c.x).toBeGreaterThan(a.x);
+  expect(c.y).toBeCloseTo(a.y, 0);
+  expect(d.x).toBeCloseTo(c.x, 0);
+  expect(d.y).toBeCloseTo(b.y, 0);
 });
