@@ -34,10 +34,13 @@ import {
   deleteDispatchLog,
   fetchDispatchLogs,
   fetchKitchenLogs,
+  dispatchLogPayload,
   saveDispatchLog,
   type SbfpDispatchLog,
   type SbfpDispatchLogInput,
 } from "@/lib/sbfp/queries";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { QUEUED_MESSAGE, useOfflineLog } from "./useOfflineLog";
 import { todayIso } from "@/lib/utils/schoolCalendar";
 import { schoolYearMonths } from "@/lib/utils/sbfp";
 import { Loader2, Pencil, Plus, Printer, Trash2 } from "lucide-react";
@@ -108,6 +111,9 @@ export function DispatchLogPanel(props: MonitoringPanelProps) {
     }
   }, [program.id]);
 
+  // Offline filing of new entries (migration 242).
+  const log = useOfflineLog("sms_sbfp_dispatch_logs", program.id, load);
+
   useEffect(() => {
     let isMounted = true;
     (async () => {
@@ -164,14 +170,20 @@ export function DispatchLogPanel(props: MonitoringPanelProps) {
     setSaving(true);
     try {
       const { logged_local, ...rest } = draft;
-      await saveDispatchLog(program.id, {
+      const input = {
         ...rest,
         vehicle_other: rest.vehicle_type === SBFP_VEHICLE_OTHER ? rest.vehicle_other : null,
         logged_at: fromLocalInput(logged_local),
+      };
+      const result = await log.save({
+        isNew: !draft.id,
+        payload: dispatchLogPayload(input),
+        send: (clientRef) => saveDispatchLog(program.id, input, clientRef),
+        label: `Dispatch entry, ${logged_local.replace("T", " ")}`,
       });
-      toast.success(draft.id ? "Entry updated" : "Entry saved");
+      toast.success(result === "queued" ? QUEUED_MESSAGE : draft.id ? "Entry updated" : "Entry saved");
       setDraft(blankDraft(draft.kitchen_id, draft.kitchen_barangay));
-      await load();
+      if (result === "saved") await load();
     } catch (err) {
       console.error("Error saving dispatch log:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
@@ -238,6 +250,15 @@ export function DispatchLogPanel(props: MonitoringPanelProps) {
 
   return (
     <div className="space-y-4">
+      <OfflineQueueBanner
+        queue={log.queue}
+        pendingHere={log.pending.length}
+        noun={["dispatch entry", "dispatch entries"]}
+        canEdit={canLog}
+        offlineHint="Keep filing dispatch entries"
+        failed={log.failed}
+        pendingList={log.pending.map((p) => p.label)}
+      />
       {canLog && (
         <Card>
           <CardHeader>

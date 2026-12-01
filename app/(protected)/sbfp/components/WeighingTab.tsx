@@ -11,6 +11,16 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { useUpsertQueue } from "@/hooks/useUpsertQueue";
+import { isNetworkError } from "@/lib/offline/db";
+import { listUpserts } from "@/lib/offline/upsertQueue";
+import { useAppSelector } from "@/lib/redux/hook";
+import {
+  MEASUREMENT_TABLE,
+  measurementQueueEntries,
+  queuedMeasurements,
+} from "@/lib/sbfp/offline";
 import {
   SBFP_WEIGHING_PERIODS,
   type SbfpWeighingPeriod,
@@ -19,6 +29,8 @@ import {
   fetchBeneficiaryViews,
   fetchHealthReadings,
   fetchMeasurements,
+  isBlankMeasurement,
+  measurementReading,
   saveMeasurements,
   WEIGHING_DATE_FIELD,
   type SbfpMeasurementInput,
@@ -145,6 +157,20 @@ export function WeighingTab({
   const [saving, setSaving] = useState(false);
   const [copying, setCopying] = useState(false);
 
+  // Offline: weighings that cannot be sent are kept on this device and sent
+  // when the connection returns (lib/sbfp/offline.ts).
+  const ownerId = useAppSelector((state) => state.user.user?.id) ?? null;
+  const queue = useUpsertQueue(ownerId, MEASUREMENT_TABLE, {
+    onRefused: (_entry, message) => {
+      toast.error(`A weighing kept offline was not saved: ${message}`);
+      void load();
+    },
+  });
+  const pendingRows = useMemo(
+    () => new Set(queuedMeasurements(queue.queued, beneficiaries.map((b) => b.id)).keys()),
+    [queue.queued, beneficiaries],
+  );
+
   const scheduledDate = program ? program[WEIGHING_DATE_FIELD[period]] : null;
 
   useEffect(() => {
@@ -167,6 +193,27 @@ export function WeighingTab({
           );
         }
       }
+      // Weighings kept offline and not yet sent are shown over the server's.
+      if (ownerId) {
+        try {
+          const queued = queuedMeasurements(
+            await listUpserts(ownerId, MEASUREMENT_TABLE),
+            views.map((v) => v.id),
+          );
+          for (const v of views) {
+            for (const p of SBFP_WEIGHING_PERIODS) {
+              const key = `${p.value}:${v.id}`;
+              if (!queued.has(key)) continue;
+              const m = queued.get(key);
+              next[p.value][v.id] = m
+                ? fromReading(v, measurementReading({ ...m, id: "" }), m.remarks ?? "")
+                : { ...EMPTY_ROW };
+            }
+          }
+        } catch {
+          // Storage blocked: nothing can have been queued.
+        }
+      }
       setBeneficiaries(views);
       setStored(next);
       setRows(next);
@@ -176,7 +223,7 @@ export function WeighingTab({
     } finally {
       setLoading(false);
     }
-  }, [program, sectionId]);
+  }, [program, sectionId, ownerId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -295,12 +342,39 @@ export function WeighingTab({
       toast.error(`${undated} weighing(s) have no date of weighing`);
       return;
     }
+    if (!program) return;
     setSaving(true);
+    // Keep the weighings on this device; `lost` = the connection is down.
+    const keep = async (lost: boolean) => {
+      const ok = await queue.enqueue(
+        measurementQueueEntries(program.id, inputs, isBlankMeasurement, actorId),
+        { lost },
+      );
+      if (!ok) {
+        toast.error("This browser cannot keep changes offline. Nothing was saved.");
+        return;
+      }
+      setStored(rows);
+      toast.success(
+        lost
+          ? `You are offline: ${inputs.length} weighing(s) kept on this device and sent when the connection returns`
+          : `Sending ${inputs.length} weighing(s)…`,
+      );
+    };
     try {
+      // Offline, or older weighings still waiting: queue behind them.
+      if (queue.offline || queue.queued.length > 0) {
+        await keep(queue.offline);
+        return;
+      }
       await saveMeasurements(inputs, actorId);
       toast.success(`Saved ${inputs.length} weighing(s)`);
       await load();
     } catch (err) {
+      if (isNetworkError(err as { code?: string; message?: string })) {
+        await keep(true);
+        return;
+      }
       console.error("Error saving SBFP weighings:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
     } finally {
@@ -357,10 +431,27 @@ export function WeighingTab({
         {period === "midline" && " Learner Health has no midline, so this one is encoded here only."}
       </p>
 
+      <OfflineQueueBanner
+        queue={queue}
+        pendingHere={pendingRows.size}
+        noun={["weighing", "weighings"]}
+        canEdit={canEdit}
+        offlineHint="Keep encoding weighings and press Save"
+        describeFailed={(f) => {
+          const b = beneficiaries.find((x) => x.id === String(f.row.beneficiary_id));
+          return `${b ? b.name : "A beneficiary"} · ${f.label}`;
+        }}
+      />
+
       {canEdit && beneficiaries.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {period !== "midline" && (
-            <Button variant="outline" onClick={copyFromHealth} disabled={copying || loading}>
+            <Button
+              variant="outline"
+              onClick={copyFromHealth}
+              disabled={copying || loading || queue.offline}
+              title={queue.offline ? "Copying from Learner Health needs a connection" : undefined}
+            >
               {copying ? (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               ) : (
@@ -418,8 +509,17 @@ export function WeighingTab({
                   const row = periodRows[b.id] ?? EMPTY_ROW;
                   const g = growthOf(b, row);
                   const hasFigure = Boolean(row.weight_kg || row.height_cm);
+                  const pending = pendingRows.has(`${period}:${b.id}`);
                   return (
-                    <tr key={b.id}>
+                    <tr
+                      key={b.id}
+                      className={pending ? "bg-amber-50" : undefined}
+                      title={
+                        pending
+                          ? "Kept on this device — not yet sent to the server."
+                          : undefined
+                      }
+                    >
                       <td className="whitespace-nowrap">
                         {b.name}
                         <span className="ml-1 text-xs text-muted-foreground">

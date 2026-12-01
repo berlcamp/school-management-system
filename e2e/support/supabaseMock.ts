@@ -306,6 +306,9 @@ function selectRows(source: unknown[], url: URL): unknown[] {
   return result;
 }
 
+const bothNumeric = (value: unknown, operand: string) =>
+  value !== null && value !== "" && !Number.isNaN(Number(value)) && !Number.isNaN(Number(operand));
+
 function matches(value: unknown, expression: string): boolean {
   const [op, ...rest] = expression.split(".");
   const operand = rest.join(".");
@@ -329,10 +332,16 @@ function matches(value: unknown, expression: string): boolean {
       const [innerOp, ...innerRest] = rest;
       return !matches(value, `${innerOp}.${innerRest.join(".")}`);
     }
+    // Numbers compare as numbers; anything else (ISO dates) as strings, which
+    // orders "YYYY-MM-DD" correctly.
     case "gte":
-      return Number(value) >= Number(operand);
+      return bothNumeric(value, operand)
+        ? Number(value) >= Number(operand)
+        : String(value) >= operand;
     case "lte":
-      return Number(value) <= Number(operand);
+      return bothNumeric(value, operand)
+        ? Number(value) <= Number(operand)
+        : String(value) <= operand;
     case "ilike":
       return String(value)
         .toLowerCase()

@@ -39,6 +39,16 @@ const PAGE = 1000;
 /** Ids per `.in()` filter, so the request URL stays well under limits. */
 const ID_CHUNK = 200;
 
+
+/**
+ * A database error as a thrown Error that keeps PostgREST's `code`, so a caller
+ * can tell "no connection" (empty code, fetch-failure text — see
+ * `isNetworkError`) from a refusal and queue the write for later.
+ */
+function dbError(error: { message: string; code?: string }): Error & { code?: string } {
+  return Object.assign(new Error(error.message), { code: error.code });
+}
+
 export interface SbfpProgram {
   id: string;
   school_id: string;
@@ -165,7 +175,7 @@ export async function fetchProgram(
     .eq("school_id", Number(schoolId))
     .eq("school_year", schoolYear)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return data ? normalizeProgram(data) : null;
 }
 
@@ -217,7 +227,7 @@ export async function fetchSchoolStaff(
     .eq("school_id", Number(schoolId))
     .eq("is_active", true)
     .order("name");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((u) => ({
     id: String(u.id),
     name: String(u.name ?? ""),
@@ -248,7 +258,7 @@ export async function fetchSchoolSections(
     .eq("is_active", true)
     .order("grade_level")
     .order("name");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((s) => ({
     id: String(s.id),
     name: String(s.name),
@@ -298,7 +308,7 @@ async function fetchStudents(ids: readonly string[]): Promise<Map<string, Studen
       .from("sms_students")
       .select(STUDENT_COLUMNS)
       .in("id", part.map(Number));
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     for (const s of (data ?? []) as StudentRow[]) out.set(String(s.id), s);
   }
   return out;
@@ -348,7 +358,7 @@ async function fetchReadings(
         .in("student_id", part.map(Number))
         .order("id")
         .range(from, from + PAGE - 1);
-      if (error) throw new Error(error.message);
+      if (error) throw dbError(error);
       for (const h of (data ?? []) as HealthRow[]) {
         const sid = String(h.student_id);
         const period = h.measurement_period === "endline" ? "endline" : "baseline";
@@ -402,7 +412,7 @@ export async function fetchSectionRoster(
     .eq("school_year", schoolYear)
     .eq("status", "approved")
     .in("enrollment_status", ENROLLED_LIFECYCLE_STATUSES);
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 
   const ids = [...new Set((enrollments ?? []).map((e) => String(e.student_id)))];
   if (ids.length === 0) return [];
@@ -453,7 +463,7 @@ async function fetchBeneficiaryRows(
       .eq("program_id", Number(programId));
     if (sectionId) query = query.eq("section_id", Number(sectionId));
     const { data, error } = await query.order("id").range(from, from + PAGE - 1);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     rows.push(...((data ?? []) as BeneficiaryRow[]));
     if (!data || data.length < PAGE) break;
   }
@@ -539,7 +549,7 @@ export async function fetchTakenStudents(
     p_program_id: Number(programId),
     p_section_id: Number(sectionId),
   });
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return new Set(((data ?? []) as (number | string)[]).map(String));
 }
 
@@ -584,7 +594,7 @@ export async function saveSectionBeneficiaries(params: {
     const { error } = await supabase
       .from("sms_sbfp_beneficiaries")
       .upsert(part, { onConflict: "program_id,student_id" });
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 
   const removed = [...existing]
@@ -595,7 +605,7 @@ export async function saveSectionBeneficiaries(params: {
       .from("sms_sbfp_beneficiaries")
       .delete()
       .in("id", part);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 }
 
@@ -620,7 +630,7 @@ export async function fetchEnrolledSections(
       .in("enrollment_status", ENROLLED_LIFECYCLE_STATUSES)
       .not("section_id", "is", null)
       .order("id");
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     for (const e of data ?? []) out.set(String(e.student_id), String(e.section_id));
   }
   return out;
@@ -643,7 +653,7 @@ export async function moveBeneficiariesToSection(
         .update({ section_id: Number(sectionId) })
         .in("id", part)
         .select("id");
-      if (error) throw new Error(error.message);
+      if (error) throw dbError(error);
       if ((data ?? []).length !== part.length) {
         throw new Error("Some records could not be moved — you may not edit them.");
       }
@@ -693,7 +703,7 @@ export async function fetchMeasurements(
         .in("beneficiary_id", part.map(Number))
         .order("id")
         .range(from, from + PAGE - 1);
-      if (error) throw new Error(error.message);
+      if (error) throw dbError(error);
       for (const m of data ?? []) {
         const row: SbfpMeasurement = {
           id: String(m.id),
@@ -721,16 +731,19 @@ export type SbfpMeasurementInput = Omit<SbfpMeasurement, "id">;
  * weighing rather than filing an empty one — the form must not claim a
  * weighing that was never taken.
  */
+/** A weighing row holding nothing at all: saving it deletes the stored one. */
+export const isBlankMeasurement = (r: SbfpMeasurementInput) =>
+  r.weight_kg == null &&
+  r.height_cm == null &&
+  !r.nutritional_status &&
+  !r.height_for_age &&
+  !r.remarks?.trim();
+
 export async function saveMeasurements(
   rows: SbfpMeasurementInput[],
   actorId: string | null,
 ): Promise<void> {
-  const isBlank = (r: SbfpMeasurementInput) =>
-    r.weight_kg == null &&
-    r.height_cm == null &&
-    !r.nutritional_status &&
-    !r.height_for_age &&
-    !r.remarks?.trim();
+  const isBlank = isBlankMeasurement;
 
   const writes = rows
     .filter((r) => !isBlank(r))
@@ -749,7 +762,7 @@ export async function saveMeasurements(
     const { error } = await supabase
       .from("sms_sbfp_measurements")
       .upsert(part, { onConflict: "beneficiary_id,period" });
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 
   for (const r of rows.filter(isBlank)) {
@@ -758,7 +771,7 @@ export async function saveMeasurements(
       .delete()
       .eq("beneficiary_id", Number(r.beneficiary_id))
       .eq("period", r.period);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 }
 
@@ -775,7 +788,7 @@ export async function fetchFeedingDays(programId: string): Promise<string[]> {
       .eq("program_id", Number(programId))
       .order("feeding_date")
       .range(from, from + PAGE - 1);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     days.push(...(data ?? []).map((d) => String(d.feeding_date).slice(0, 10)));
     if (!data || data.length < PAGE) break;
   }
@@ -792,7 +805,7 @@ export async function setFeedingDays(
       add.map((d) => ({ program_id: Number(programId), feeding_date: d })),
       { onConflict: "program_id,feeding_date", ignoreDuplicates: true },
     );
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
   if (remove.length > 0) {
     const { error } = await supabase
@@ -800,7 +813,7 @@ export async function setFeedingDays(
       .delete()
       .eq("program_id", Number(programId))
       .in("feeding_date", [...remove]);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 }
 
@@ -820,7 +833,7 @@ export async function fetchFeedingRecords(
         query = query.gte("feeding_date", range.from).lte("feeding_date", range.to);
       }
       const { data, error } = await query.order("id").range(from, from + PAGE - 1);
-      if (error) throw new Error(error.message);
+      if (error) throw dbError(error);
       for (const r of data ?? []) {
         const id = String(r.beneficiary_id);
         if (!out.has(id)) out.set(id, new Map());
@@ -852,7 +865,7 @@ export async function saveFeedingRecords(
     const { error } = await supabase
       .from("sms_sbfp_feeding_records")
       .upsert(part, { onConflict: "beneficiary_id,feeding_date" });
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 
   for (const c of changes.filter((c) => !c.code)) {
@@ -861,7 +874,7 @@ export async function saveFeedingRecords(
       .delete()
       .eq("beneficiary_id", Number(c.beneficiaryId))
       .eq("feeding_date", c.date);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 }
 
@@ -877,7 +890,7 @@ export async function fetchContacts(programId: string): Promise<SbfpContact[]> {
     .order("kind")
     .order("sort_order")
     .order("id");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((c) => ({
     id: String(c.id),
     program_id: String(c.program_id),
@@ -907,12 +920,12 @@ export async function saveContact(
   const { error } = contact.id
     ? await supabase.from("sms_sbfp_contacts").update(payload).eq("id", Number(contact.id))
     : await supabase.from("sms_sbfp_contacts").insert(payload);
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 export async function deleteContact(id: string): Promise<void> {
   const { error } = await supabase.from("sms_sbfp_contacts").delete().eq("id", Number(id));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 export async function fetchDeliveries(programId: string): Promise<SbfpDelivery[]> {
@@ -922,7 +935,7 @@ export async function fetchDeliveries(programId: string): Promise<SbfpDelivery[]
     .eq("program_id", Number(programId))
     .order("delivered_on", { ascending: true, nullsFirst: false })
     .order("id");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((d) => ({
     id: String(d.id),
     component: d.component as SbfpDeliveryComponent,
@@ -971,12 +984,12 @@ async function replaceMealLines(deliveryId: number, lines: SbfpMealLine[]): Prom
     }));
   if (rows.length > 0) {
     const { error } = await supabase.from("sms_sbfp_delivery_meals").insert(rows);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
   const oldIds = (old ?? []).map((r) => Number(r.id));
   if (oldIds.length > 0) {
     const { error } = await supabase.from("sms_sbfp_delivery_meals").delete().in("id", oldIds);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   }
 }
 
@@ -1006,14 +1019,14 @@ export async function saveDelivery(
       .from("sms_sbfp_deliveries")
       .update(payload)
       .eq("id", deliveryId);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
   } else {
     const { data, error } = await supabase
       .from("sms_sbfp_deliveries")
       .insert(payload)
       .select("id")
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     deliveryId = Number(data.id);
   }
   if (isHotMeals) await replaceMealLines(deliveryId, delivery.meals);
@@ -1021,7 +1034,7 @@ export async function saveDelivery(
 
 export async function deleteDelivery(id: string): Promise<void> {
   const { error } = await supabase.from("sms_sbfp_deliveries").delete().eq("id", Number(id));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,7 +1066,7 @@ export async function fetchFeedback(programId: string): Promise<SbfpFeedback[]> 
     .eq("program_id", Number(programId))
     .order("received_on", { ascending: true })
     .order("id");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((f) => {
     const author = f.author as { name?: string | null } | null;
     return {
@@ -1087,12 +1100,12 @@ export async function saveFeedback(programId: string, entry: SbfpFeedbackInput):
   const { error } = entry.id
     ? await supabase.from("sms_sbfp_feedback").update(payload).eq("id", Number(entry.id))
     : await supabase.from("sms_sbfp_feedback").insert(payload);
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 export async function deleteFeedback(id: string): Promise<void> {
   const { error } = await supabase.from("sms_sbfp_feedback").delete().eq("id", Number(id));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,7 +1126,7 @@ export async function fetchKitchens(): Promise<SbfpKitchen[]> {
     .select("id, school_id, sort_order, is_active, school:sms_schools(name)")
     .order("sort_order")
     .order("id");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((k) => {
     const school = k.school as { name?: string | null } | null;
     return {
@@ -1130,7 +1143,7 @@ export async function addKitchen(schoolId: string, sortOrder: number): Promise<v
   const { error } = await supabase
     .from("sms_sbfp_kitchens")
     .insert({ school_id: Number(schoolId), sort_order: sortOrder });
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 export async function setKitchenActive(id: string, isActive: boolean): Promise<void> {
@@ -1138,7 +1151,7 @@ export async function setKitchenActive(id: string, isActive: boolean): Promise<v
     .from("sms_sbfp_kitchens")
     .update({ is_active: isActive })
     .eq("id", Number(id));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 /** Every active school of the division, for the district grids — test schools left out. */
@@ -1149,7 +1162,7 @@ export async function fetchDivisionSchools(): Promise<SbfpSchoolOption[]> {
     .eq("is_active", true)
     .not("id", "in", TEST_SCHOOL_ID_FILTER)
     .order("name");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((s) => ({
     id: String(s.id),
     name: String(s.name ?? ""),
@@ -1197,7 +1210,7 @@ async function fetchLogs<T extends LogMeta>(
     .eq("program_id", Number(programId))
     .order(orderBy, { ascending: false })
     .order("id", { ascending: false });
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return ((data ?? []) as unknown as Record<string, unknown>[]).map(
     (row) =>
       ({
@@ -1209,22 +1222,74 @@ async function fetchLogs<T extends LogMeta>(
   );
 }
 
+/**
+ * Saves a monitoring entry. A new entry may carry a device-made `clientRef`
+ * (migration 242): it is then sent as insert-if-absent on that key, so the
+ * same entry sent twice — a retry after a lost reply, or the offline queue —
+ * is filed once.
+ */
 async function saveLog(
-  table: string,
+  table: SbfpLogTable,
   programId: string,
   id: string | undefined,
   payload: Record<string, unknown>,
+  clientRef?: string,
 ): Promise<void> {
   const row = { program_id: Number(programId), ...payload };
   const { error } = id
     ? await supabase.from(table).update(row).eq("id", Number(id))
-    : await supabase.from(table).insert(row);
-  if (error) throw new Error(error.message);
+    : clientRef
+      ? await supabase
+          .from(table)
+          .upsert(
+            { ...row, client_ref: clientRef },
+            { onConflict: "client_ref", ignoreDuplicates: true },
+          )
+      : await supabase.from(table).insert(row);
+  if (error) throw dbError(error);
+}
+
+/** The four monitoring tools' tables (220). */
+export type SbfpLogTable =
+  | "sms_sbfp_kitchen_logs"
+  | "sms_sbfp_dispatch_logs"
+  | "sms_sbfp_receiving_logs"
+  | "sms_sbfp_quality_responses";
+
+const clientRefSupport = new Map<SbfpLogTable, Promise<boolean>>();
+
+/**
+ * Whether `client_ref` exists on the table (migration 242 applied). Asked once
+ * per table per page load; until it is there, entries are saved online only.
+ */
+export function logsSupportClientRef(table: SbfpLogTable): Promise<boolean> {
+  let known = clientRefSupport.get(table);
+  if (!known) {
+    known = (async () => {
+      const { error } = await supabase.from(table).select("client_ref").limit(1);
+      return !error;
+    })();
+    clientRefSupport.set(table, known);
+    // A failure for lack of a network says nothing: ask again next time.
+    known.then((ok) => {
+      if (!ok) clientRefSupport.delete(table);
+    });
+  }
+  return known;
+}
+
+/** The row a monitoring entry is stored as, for the offline queue. */
+export function logRow(
+  programId: string,
+  payload: Record<string, unknown>,
+  clientRef: string,
+): Record<string, unknown> {
+  return { program_id: Number(programId), ...payload, client_ref: clientRef };
 }
 
 async function deleteLog(table: string, id: string): Promise<void> {
   const { error } = await supabase.from(table).delete().eq("id", Number(id));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 const trimOrNull = (v: string | null | undefined) => v?.trim() || null;
@@ -1266,23 +1331,26 @@ export const fetchKitchenLogs = (programId: string) =>
     remarks: str(r.remarks),
   }));
 
-export const saveKitchenLog = (programId: string, e: SbfpKitchenLogInput) =>
-  saveLog("sms_sbfp_kitchen_logs", programId, e.id, {
-    logged_at: e.logged_at,
-    kitchen_id: e.kitchen_id ? Number(e.kitchen_id) : null,
-    kitchen_barangay: trimOrNull(e.kitchen_barangay),
-    target_school_ids: toIds(e.target_school_ids),
-    actual_school_ids: toIds(e.actual_school_ids),
-    has_excess_food: e.has_excess_food,
-    has_rejected_food: e.has_rejected_food,
-    rejected_reason: e.has_rejected_food ? trimOrNull(e.rejected_reason) : null,
-    hygiene_checklist: e.hygiene_checklist,
-    vehicle_checklist: e.vehicle_checklist,
-    delivery_personnel_name: e.vehicle_checklist.personnel_identified
-      ? trimOrNull(e.delivery_personnel_name)
-      : null,
-    remarks: trimOrNull(e.remarks),
-  });
+/** The stored columns of a kitchen log entry. */
+export const kitchenLogPayload = (e: SbfpKitchenLogInput): Record<string, unknown> => ({
+  logged_at: e.logged_at,
+  kitchen_id: e.kitchen_id ? Number(e.kitchen_id) : null,
+  kitchen_barangay: trimOrNull(e.kitchen_barangay),
+  target_school_ids: toIds(e.target_school_ids),
+  actual_school_ids: toIds(e.actual_school_ids),
+  has_excess_food: e.has_excess_food,
+  has_rejected_food: e.has_rejected_food,
+  rejected_reason: e.has_rejected_food ? trimOrNull(e.rejected_reason) : null,
+  hygiene_checklist: e.hygiene_checklist,
+  vehicle_checklist: e.vehicle_checklist,
+  delivery_personnel_name: e.vehicle_checklist.personnel_identified
+    ? trimOrNull(e.delivery_personnel_name)
+    : null,
+  remarks: trimOrNull(e.remarks),
+});
+
+export const saveKitchenLog = (programId: string, e: SbfpKitchenLogInput, clientRef?: string) =>
+  saveLog("sms_sbfp_kitchen_logs", programId, e.id, kitchenLogPayload(e), clientRef);
 
 export const deleteKitchenLog = (id: string) => deleteLog("sms_sbfp_kitchen_logs", id);
 
@@ -1318,18 +1386,21 @@ export const fetchDispatchLogs = (programId: string) =>
     remarks: str(r.remarks),
   }));
 
-export const saveDispatchLog = (programId: string, e: SbfpDispatchLogInput) =>
-  saveLog("sms_sbfp_dispatch_logs", programId, e.id, {
-    logged_at: e.logged_at,
-    kitchen_id: e.kitchen_id ? Number(e.kitchen_id) : null,
-    kitchen_barangay: trimOrNull(e.kitchen_barangay),
-    school_ids: toIds(e.school_ids),
-    vehicle_type: trimOrNull(e.vehicle_type),
-    vehicle_other: trimOrNull(e.vehicle_other),
-    departed_at: e.departed_at || null,
-    weather: trimOrNull(e.weather),
-    remarks: trimOrNull(e.remarks),
-  });
+/** The stored columns of a dispatch log entry. */
+export const dispatchLogPayload = (e: SbfpDispatchLogInput): Record<string, unknown> => ({
+  logged_at: e.logged_at,
+  kitchen_id: e.kitchen_id ? Number(e.kitchen_id) : null,
+  kitchen_barangay: trimOrNull(e.kitchen_barangay),
+  school_ids: toIds(e.school_ids),
+  vehicle_type: trimOrNull(e.vehicle_type),
+  vehicle_other: trimOrNull(e.vehicle_other),
+  departed_at: e.departed_at || null,
+  weather: trimOrNull(e.weather),
+  remarks: trimOrNull(e.remarks),
+});
+
+export const saveDispatchLog = (programId: string, e: SbfpDispatchLogInput, clientRef?: string) =>
+  saveLog("sms_sbfp_dispatch_logs", programId, e.id, dispatchLogPayload(e), clientRef);
 
 export const deleteDispatchLog = (id: string) => deleteLog("sms_sbfp_dispatch_logs", id);
 
@@ -1397,30 +1468,33 @@ export const fetchReceivingLogs = (programId: string) =>
     remarks: str(r.remarks),
   }));
 
-export const saveReceivingLog = (programId: string, e: SbfpReceivingLogInput) =>
-  saveLog("sms_sbfp_receiving_logs", programId, e.id, {
-    received_on: e.received_on,
-    arrived_at: e.arrived_at || null,
-    weather: trimOrNull(e.weather),
-    delivery_remarks: trimOrNull(e.delivery_remarks),
-    food_condition: e.food_condition,
-    condition_remarks: trimOrNull(e.condition_remarks),
-    sets_expected: e.sets_expected,
-    sets_received: e.sets_received,
-    sets_damaged: e.sets_damaged,
-    sets_rejected: e.sets_rejected,
-    sets_additional: e.sets_additional,
-    safety_checklist: e.safety_checklist,
-    total_beneficiaries: e.total_beneficiaries,
-    present_beneficiaries: e.present_beneficiaries,
-    absent_beneficiaries: e.absent_beneficiaries,
-    meals_consumed: e.meals_consumed,
-    leftover_meals: e.leftover_meals,
-    additional_serving_requests: e.additional_serving_requests,
-    has_incident: e.has_incident,
-    incident_details: e.has_incident ? trimOrNull(e.incident_details) : null,
-    remarks: trimOrNull(e.remarks),
-  });
+/** The stored columns of a receiving log entry. */
+export const receivingLogPayload = (e: SbfpReceivingLogInput): Record<string, unknown> => ({
+  received_on: e.received_on,
+  arrived_at: e.arrived_at || null,
+  weather: trimOrNull(e.weather),
+  delivery_remarks: trimOrNull(e.delivery_remarks),
+  food_condition: e.food_condition,
+  condition_remarks: trimOrNull(e.condition_remarks),
+  sets_expected: e.sets_expected,
+  sets_received: e.sets_received,
+  sets_damaged: e.sets_damaged,
+  sets_rejected: e.sets_rejected,
+  sets_additional: e.sets_additional,
+  safety_checklist: e.safety_checklist,
+  total_beneficiaries: e.total_beneficiaries,
+  present_beneficiaries: e.present_beneficiaries,
+  absent_beneficiaries: e.absent_beneficiaries,
+  meals_consumed: e.meals_consumed,
+  leftover_meals: e.leftover_meals,
+  additional_serving_requests: e.additional_serving_requests,
+  has_incident: e.has_incident,
+  incident_details: e.has_incident ? trimOrNull(e.incident_details) : null,
+  remarks: trimOrNull(e.remarks),
+});
+
+export const saveReceivingLog = (programId: string, e: SbfpReceivingLogInput, clientRef?: string) =>
+  saveLog("sms_sbfp_receiving_logs", programId, e.id, receivingLogPayload(e), clientRef);
 
 export const deleteReceivingLog = (id: string) => deleteLog("sms_sbfp_receiving_logs", id);
 
@@ -1430,7 +1504,7 @@ export async function countBeneficiaries(programId: string): Promise<number> {
     .from("sms_sbfp_beneficiaries")
     .select("id", { count: "exact", head: true })
     .eq("program_id", Number(programId));
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return n ?? 0;
 }
 
@@ -1457,7 +1531,7 @@ export async function feedingDayAttendance(
       .select("code")
       .in("beneficiary_id", benIds.slice(i, i + ID_CHUNK))
       .eq("feeding_date", day);
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     for (const r of data ?? []) {
       if (r.code === SBFP_ABSENT_CODE) absent += 1;
       else present += 1;
@@ -1474,7 +1548,7 @@ export async function fetchQualityQuestions(): Promise<QualityQuestion[]> {
     .select("*")
     .order("sort_order")
     .order("id");
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return (data ?? []).map((q) => ({
     id: String(q.id),
     code: String(q.code),
@@ -1499,7 +1573,7 @@ export async function saveQualityQuestion(
     : await supabase
         .from("sms_sbfp_quality_questions")
         .insert({ ...payload, code: `q_${Date.now().toString(36)}` });
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 }
 
 export interface SbfpQualityResponse extends LogMeta {
@@ -1531,14 +1605,17 @@ export const fetchQualityResponses = (programId: string) =>
     },
   );
 
-export const saveQualityResponse = (programId: string, e: SbfpQualityResponseInput) =>
-  saveLog("sms_sbfp_quality_responses", programId, e.id, {
-    evaluated_on: e.evaluated_on,
-    beneficiary_id: e.beneficiary_id ? Number(e.beneficiary_id) : null,
-    answers: Object.fromEntries(
-      Object.entries(e.answers).filter(([, v]) => v !== "" && v !== null && v !== undefined),
-    ),
-  });
+/** The stored columns of a quality evaluation entry. */
+export const qualityResponsePayload = (e: SbfpQualityResponseInput): Record<string, unknown> => ({
+  evaluated_on: e.evaluated_on,
+  beneficiary_id: e.beneficiary_id ? Number(e.beneficiary_id) : null,
+  answers: Object.fromEntries(
+    Object.entries(e.answers).filter(([, v]) => v !== "" && v !== null && v !== undefined),
+  ),
+});
+
+export const saveQualityResponse = (programId: string, e: SbfpQualityResponseInput, clientRef?: string) =>
+  saveLog("sms_sbfp_quality_responses", programId, e.id, qualityResponsePayload(e), clientRef);
 
 export const deleteQualityResponse = (id: string) => deleteLog("sms_sbfp_quality_responses", id);
 
@@ -1559,7 +1636,7 @@ export async function fetchDivisionPrograms(
       .select("*")
       .eq("school_year", schoolYear)
       .in("school_id", part.map(Number));
-    if (error) throw new Error(error.message);
+    if (error) throw dbError(error);
     for (const row of data ?? []) {
       const program = normalizeProgram(row);
       out.push({ program, schoolName: nameById.get(program.school_id) ?? "" });

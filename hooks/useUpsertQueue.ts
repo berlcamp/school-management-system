@@ -30,7 +30,8 @@ interface Handlers {
 }
 
 /**
- * Connection state and the offline queue for one table's upserts
+ * Connection state and the offline queue for one table's upserts (and the
+ * deletes that clear a cell)
  * (lib/offline/upsertQueue.ts).
  *
  * `offline` is true when the browser says so **or** a request just failed for
@@ -85,12 +86,24 @@ export function useUpsertQueue(
   /** Send one batch; on a refusal, row by row to find the one refused. */
   const sendBatch = useCallback(
     async (batch: QueuedUpsert[]): Promise<"ok" | "offline"> => {
-      const { error } = await supabase
-        .from(batch[0].table)
-        .upsert(
-          batch.map((e) => e.row),
-          { onConflict: batch[0].onConflict, ignoreDuplicates: false }
-        );
+      const first = batch[0];
+      if (first.op === "delete" && batch.length > 1) {
+        // Deletes go one row at a time: each matches on its own columns.
+        for (const entry of batch) {
+          if ((await sendBatch([entry])) === "offline") return "offline";
+        }
+        return "ok";
+      }
+      const { error } =
+        first.op === "delete"
+          ? await supabase.from(first.table).delete().match(first.row)
+          : await supabase.from(first.table).upsert(
+              batch.map((e) => e.row),
+              {
+                onConflict: first.onConflict,
+                ignoreDuplicates: !!first.ignoreDuplicates,
+              }
+            );
       if (error && isNetworkError(error)) return "offline";
       if (!error) {
         await settleUpserts(batch);

@@ -24,10 +24,13 @@ import {
 import {
   deleteKitchenLog,
   fetchKitchenLogs,
+  kitchenLogPayload,
   saveKitchenLog,
   type SbfpKitchenLog,
   type SbfpKitchenLogInput,
 } from "@/lib/sbfp/queries";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { QUEUED_MESSAGE, useOfflineLog } from "./useOfflineLog";
 import { todayIso } from "@/lib/utils/schoolCalendar";
 import { countYes, schoolYearMonths } from "@/lib/utils/sbfp";
 import { Loader2, Pencil, Plus, Printer, Trash2 } from "lucide-react";
@@ -93,6 +96,9 @@ export function KitchenLogPanel(props: MonitoringPanelProps) {
     }
   }, [program.id]);
 
+  // Offline filing of new entries (migration 242).
+  const log = useOfflineLog("sms_sbfp_kitchen_logs", program.id, load);
+
   useEffect(() => {
     let isMounted = true;
     (async () => {
@@ -121,10 +127,16 @@ export function KitchenLogPanel(props: MonitoringPanelProps) {
     setSaving(true);
     try {
       const { logged_local, ...rest } = draft;
-      await saveKitchenLog(program.id, { ...rest, logged_at: fromLocalInput(logged_local) });
-      toast.success(draft.id ? "Entry updated" : "Entry saved");
+      const input = { ...rest, logged_at: fromLocalInput(logged_local) };
+      const result = await log.save({
+        isNew: !draft.id,
+        payload: kitchenLogPayload(input),
+        send: (clientRef) => saveKitchenLog(program.id, input, clientRef),
+        label: `Kitchen entry, ${logged_local.replace("T", " ")}`,
+      });
+      toast.success(result === "queued" ? QUEUED_MESSAGE : draft.id ? "Entry updated" : "Entry saved");
       setDraft(blankDraft(draft.kitchen_id, draft.kitchen_barangay));
-      await load();
+      if (result === "saved") await load();
     } catch (err) {
       console.error("Error saving kitchen log:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
@@ -199,6 +211,15 @@ export function KitchenLogPanel(props: MonitoringPanelProps) {
 
   return (
     <div className="space-y-4">
+      <OfflineQueueBanner
+        queue={log.queue}
+        pendingHere={log.pending.length}
+        noun={["kitchen entry", "kitchen entries"]}
+        canEdit={canLog}
+        offlineHint="Keep filing kitchen entries"
+        failed={log.failed}
+        pendingList={log.pending.map((p) => p.label)}
+      />
       {canLog && (
         <Card>
           <CardHeader>

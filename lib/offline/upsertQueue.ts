@@ -19,8 +19,20 @@ export interface QueuedUpsert {
   key: string;
   ownerId: string;
   table: string;
+  /**
+   * "upsert" (default) writes `row`; "delete" removes the rows matching every
+   * column of `row` — for a cell cleared back to blank. Either way the last
+   * change to a row wins, since both share its `rowKey`.
+   */
+  op?: "upsert" | "delete";
   /** The `onConflict` columns of the upsert. */
   onConflict: string;
+  /**
+   * Insert-if-absent (`ON CONFLICT DO NOTHING`): for a new entry carrying a
+   * device-made `client_ref`, so a retry after a lost response never files it
+   * twice and never needs UPDATE rights.
+   */
+  ignoreDuplicates?: boolean;
   /** Groups entries for display and for sending, e.g. a section id. */
   scope: string;
   /** The row's identity within its table, e.g. `${studentId}:${date}`. */
@@ -53,7 +65,7 @@ export function groupUpserts(entries: QueuedUpsert[]): QueuedUpsert[][] {
   [...entries]
     .sort((a, b) => a.queuedAt - b.queuedAt)
     .forEach((e) => {
-      const id = `${e.table}|${e.onConflict}|${e.scope}`;
+      const id = `${e.table}|${e.op ?? "upsert"}|${e.onConflict}|${e.ignoreDuplicates ? 1 : 0}|${e.scope}`;
       const list = groups.get(id) ?? [];
       list.push(e);
       groups.set(id, list);

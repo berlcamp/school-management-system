@@ -16,6 +16,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { useUpsertQueue } from "@/hooks/useUpsertQueue";
+import { isNetworkError } from "@/lib/offline/db";
+import { listUpserts } from "@/lib/offline/upsertQueue";
+import { useAppSelector } from "@/lib/redux/hook";
+import {
+  FEEDING_TABLE,
+  feedingQueueEntries,
+  queuedFeedingCells,
+} from "@/lib/sbfp/offline";
 import {
   SBFP_FEEDING_CODES,
   SBFP_FEEDING_LEGEND,
@@ -90,6 +100,21 @@ export function FeedingTab({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Offline: codes that cannot be sent are kept on this device and sent when
+  // the connection returns (lib/sbfp/offline.ts). Feeding days need the server.
+  const ownerId = useAppSelector((state) => state.user.user?.id) ?? null;
+  const queue = useUpsertQueue(ownerId, FEEDING_TABLE, {
+    onRefused: (_entry, message) => {
+      toast.error(`A feeding code kept offline was not saved: ${message}`);
+      // Show what the server actually holds for that cell.
+      void loadGrid();
+    },
+  });
+  const pendingCells = useMemo(
+    () => new Set(queuedFeedingCells(queue.queued, rows.map((r) => r.id)).keys()),
+    [queue.queued, rows],
+  );
+
   useEffect(() => {
     if (!sectionId && visibleSections.length > 0) setSectionId(visibleSections[0].id);
   }, [sectionId, visibleSections]);
@@ -134,6 +159,18 @@ export function FeedingTab({
       for (const [id, byDate] of records) {
         for (const [date, code] of byDate) flat.set(cellKey(id, date), code);
       }
+      // Codes kept offline and not yet sent are shown over the server's.
+      if (ownerId) {
+        try {
+          const queued = await listUpserts(ownerId, FEEDING_TABLE);
+          for (const [k, code] of queuedFeedingCells(queued, views.map((v) => v.id))) {
+            if (code) flat.set(k, code);
+            else flat.delete(k);
+          }
+        } catch {
+          // Storage blocked: nothing can have been queued.
+        }
+      }
       setRows(views);
       setStored(flat);
       setDraft(new Map(flat));
@@ -143,7 +180,7 @@ export function FeedingTab({
     } finally {
       setLoading(false);
     }
-  }, [program, sectionId, month]);
+  }, [program, sectionId, month, ownerId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -189,12 +226,37 @@ export function FeedingTab({
     });
 
   const handleSave = async () => {
+    if (!program) return;
     setSaving(true);
+    // Keep the changes on this device; `lost` = the connection is down.
+    const keep = async (lost: boolean) => {
+      const ok = await queue.enqueue(feedingQueueEntries(program.id, changes, actorId), { lost });
+      if (!ok) {
+        toast.error("This browser cannot keep changes offline. Nothing was saved.");
+        return;
+      }
+      setStored(new Map(draft));
+      toast.success(
+        lost
+          ? `You are offline: ${changes.length} cell(s) kept on this device and sent when the connection returns`
+          : `Sending ${changes.length} cell(s)…`,
+      );
+    };
     try {
+      // Offline, or older codes still waiting: queue behind them, so an older
+      // value can never land after this one.
+      if (queue.offline || queue.queued.length > 0) {
+        await keep(queue.offline);
+        return;
+      }
       await saveFeedingRecords(changes, actorId);
       toast.success(`Saved ${changes.length} cell(s)`);
       await loadGrid();
     } catch (err) {
+      if (isNetworkError(err as { code?: string; message?: string })) {
+        await keep(true);
+        return;
+      }
       console.error("Error saving feeding records:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
     } finally {
@@ -336,7 +398,12 @@ export function FeedingTab({
               <Button
                 size="sm"
                 onClick={handleSaveDays}
-                disabled={savingDays || (dayChanges.add.length === 0 && dayChanges.remove.length === 0)}
+                disabled={
+                  savingDays ||
+                  queue.offline ||
+                  (dayChanges.add.length === 0 && dayChanges.remove.length === 0)
+                }
+                title={queue.offline ? "Feeding days need a connection" : undefined}
               >
                 {savingDays && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 Save feeding days
@@ -367,6 +434,17 @@ export function FeedingTab({
         </p>
       ) : (
         <>
+          <OfflineQueueBanner
+            queue={queue}
+            pendingHere={pendingCells.size}
+            noun={["feeding code", "feeding codes"]}
+            canEdit={canEdit}
+            offlineHint="Keep encoding codes and press Save"
+            describeFailed={(f) => {
+              const r = rows.find((x) => x.id === String(f.row.beneficiary_id));
+              return `${r ? r.name : "A beneficiary"} · ${String(f.row.feeding_date)}`;
+            }}
+          />
           {canEdit && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm">Fill blank cells with</span>
@@ -429,6 +507,7 @@ export function FeedingTab({
                         {monthDays.map((d) => {
                           const value = draft.get(cellKey(r.id, d)) ?? "";
                           const changed = value !== (stored.get(cellKey(r.id, d)) ?? "");
+                          const pending = pendingCells.has(cellKey(r.id, d));
                           return (
                             <td key={d} className="p-0.5">
                               <select
@@ -436,7 +515,13 @@ export function FeedingTab({
                                   "h-7 w-14 rounded border bg-background text-center text-xs",
                                   value === "A" && "text-destructive",
                                   changed && "border-amber-500",
+                                  pending && "bg-amber-50 italic",
                                 )}
+                                title={
+                                  pending
+                                    ? "Kept on this device — not yet sent to the server."
+                                    : undefined
+                                }
                                 value={value}
                                 disabled={!canEdit}
                                 onChange={(e) => setCell(r.id, d, e.target.value)}

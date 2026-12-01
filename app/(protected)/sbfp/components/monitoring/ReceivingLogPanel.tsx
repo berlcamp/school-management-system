@@ -37,11 +37,14 @@ import {
   feedingDayAttendance,
   fetchFeedback,
   fetchReceivingLogs,
+  receivingLogPayload,
   saveReceivingLog,
   type SbfpFeedback,
   type SbfpReceivingLog,
   type SbfpReceivingLogInput,
 } from "@/lib/sbfp/queries";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { QUEUED_MESSAGE, useOfflineLog } from "./useOfflineLog";
 import { todayIso } from "@/lib/utils/schoolCalendar";
 import { countYes, schoolYearMonths } from "@/lib/utils/sbfp";
 import { Loader2, Pencil, Plus, Printer, Trash2 } from "lucide-react";
@@ -149,6 +152,9 @@ export function ReceivingLogPanel(props: MonitoringPanelProps) {
     }
   }, [program.id]);
 
+  // Offline filing of new entries (migration 242).
+  const log = useOfflineLog("sms_sbfp_receiving_logs", program.id, load);
+
   useEffect(() => {
     let isMounted = true;
     (async () => {
@@ -228,10 +234,15 @@ export function ReceivingLogPanel(props: MonitoringPanelProps) {
     }
     setSaving(true);
     try {
-      await saveReceivingLog(program.id, draft);
-      toast.success(draft.id ? "Entry updated" : "Entry saved");
+      const result = await log.save({
+        isNew: !draft.id,
+        payload: receivingLogPayload(draft),
+        send: (clientRef) => saveReceivingLog(program.id, draft, clientRef),
+        label: `Receiving & feeding entry, ${draft.received_on}`,
+      });
+      toast.success(result === "queued" ? QUEUED_MESSAGE : draft.id ? "Entry updated" : "Entry saved");
       setDraft(blankDraft(beneficiaryTotal));
-      await load();
+      if (result === "saved") await load();
     } catch (err) {
       console.error("Error saving receiving log:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
@@ -302,6 +313,15 @@ export function ReceivingLogPanel(props: MonitoringPanelProps) {
 
   return (
     <div className="space-y-4">
+      <OfflineQueueBanner
+        queue={log.queue}
+        pendingHere={log.pending.length}
+        noun={["receiving entry", "receiving entries"]}
+        canEdit={canLog}
+        offlineHint="Keep filing receiving entries"
+        failed={log.failed}
+        pendingList={log.pending.map((p) => p.label)}
+      />
       {canLog && (
         <Card>
           <CardHeader>

@@ -36,10 +36,13 @@ import {
   fetchQualityQuestions,
   fetchQualityResponses,
   saveQualityQuestion,
+  qualityResponsePayload,
   saveQualityResponse,
   type SbfpQualityResponse,
   type SbfpQualityResponseInput,
 } from "@/lib/sbfp/queries";
+import { OfflineQueueBanner } from "@/components/offline/OfflineQueueBanner";
+import { QUEUED_MESSAGE, useOfflineLog } from "./useOfflineLog";
 import { cn } from "@/lib/utils";
 import { todayIso } from "@/lib/utils/schoolCalendar";
 import {
@@ -117,6 +120,9 @@ export function QualityPanel({
     }
   }, [program]);
 
+  // Offline filing of new entries (migration 242).
+  const log = useOfflineLog("sms_sbfp_quality_responses", program.id, load);
+
   useEffect(() => {
     let isMounted = true;
     (async () => {
@@ -177,11 +183,22 @@ export function QualityPanel({
     }
     setSaving(true);
     try {
-      await saveQualityResponse(program.id, draft);
-      toast.success(draft.id ? "Evaluation updated" : "Evaluation saved — ready for the next learner");
+      const result = await log.save({
+        isNew: !draft.id,
+        payload: qualityResponsePayload(draft),
+        send: (clientRef) => saveQualityResponse(program.id, draft, clientRef),
+        label: `Quality evaluation, ${draft.evaluated_on}`,
+      });
+      toast.success(
+        result === "queued"
+          ? QUEUED_MESSAGE
+          : draft.id
+            ? "Evaluation updated"
+            : "Evaluation saved — ready for the next learner",
+      );
       // Keep the date: evaluations are taken one learner after another.
       setDraft(blankDraft(draft.evaluated_on));
-      await load();
+      if (result === "saved") await load();
     } catch (err) {
       console.error("Error saving quality evaluation:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save");
@@ -231,6 +248,16 @@ export function QualityPanel({
           </Button>
         </div>
       )}
+
+      <OfflineQueueBanner
+        queue={log.queue}
+        pendingHere={log.pending.length}
+        noun={["evaluation", "evaluations"]}
+        canEdit={canLog}
+        offlineHint="Keep filing evaluations"
+        failed={log.failed}
+        pendingList={log.pending.map((p) => p.label)}
+      />
 
       {canLog && (
         <Card>
