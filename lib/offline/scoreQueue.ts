@@ -15,6 +15,10 @@
  * layout, posting) needs the server and is disabled while offline.
  */
 
+import { STORES, isNetworkError, listByOwner, openDb, run } from "./db";
+
+export { isNetworkError };
+
 export interface QueuedScore {
   /** `${ownerId}:${itemId}:${studentId}` — one entry per cell per user. */
   key: string;
@@ -34,37 +38,11 @@ export interface FailedScore extends QueuedScore {
   failedAt: number;
 }
 
-const DB_NAME = "sms-offline";
-const DB_VERSION = 1;
-const QUEUE = "class_record_score_queue";
-const FAILED = "class_record_score_failed";
+const QUEUE = STORES.scoreQueue;
+const FAILED = STORES.scoreFailed;
 
 export function scoreKey(ownerId: string, itemId: string, studentId: string): string {
   return `${ownerId}:${itemId}:${studentId}`;
-}
-
-interface MaybePostgrestError {
-  code?: string | null;
-  message?: string | null;
-}
-
-/**
- * True when a failed request never reached the database — the case worth
- * queuing. supabase-js turns a rejected `fetch` into an error with an empty
- * `code` and the browser's TypeError text as its message; anything the
- * database itself refused carries a code (23514, 42501, PGRST…) and must not
- * be retried blindly.
- */
-export function isNetworkError(
-  error: MaybePostgrestError | null | undefined,
-  online: boolean = typeof navigator === "undefined" ? true : navigator.onLine
-): boolean {
-  if (!error) return false;
-  if (!online) return true;
-  if (error.code) return false;
-  return /failed to fetch|networkerror|network request failed|load failed|fetch failed|network error|aborterror/i.test(
-    error.message ?? ""
-  );
 }
 
 /** Lay queued values over what the database returned, for one record. */
@@ -94,62 +72,6 @@ export function groupByRecord(queued: QueuedScore[]): Map<string, QueuedScore[]>
       groups.set(q.recordId, list);
     });
   return groups;
-}
-
-// ----- IndexedDB -------------------------------------------------------------
-
-let dbPromise: Promise<IDBDatabase> | null = null;
-
-function openDb(): Promise<IDBDatabase> {
-  if (dbPromise) return dbPromise;
-  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB is not available in this browser."));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      for (const name of [QUEUE, FAILED]) {
-        if (!db.objectStoreNames.contains(name)) {
-          db.createObjectStore(name, { keyPath: "key" }).createIndex(
-            "ownerId",
-            "ownerId"
-          );
-        }
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  // A failed open (private mode, storage blocked) must not stick forever.
-  dbPromise.catch(() => {
-    dbPromise = null;
-  });
-  return dbPromise;
-}
-
-function run<T>(
-  store: string,
-  mode: IDBTransactionMode,
-  body: (s: IDBObjectStore) => IDBRequest<T> | void
-): Promise<T | undefined> {
-  return openDb().then(
-    (db) =>
-      new Promise<T | undefined>((resolve, reject) => {
-        const tx = db.transaction(store, mode);
-        const req = body(tx.objectStore(store));
-        tx.oncomplete = () => resolve(req ? req.result : undefined);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      })
-  );
-}
-
-function listByOwner<T>(store: string, ownerId: string): Promise<T[]> {
-  return run<T[]>(store, "readonly", (s) =>
-    s.index("ownerId").getAll(ownerId)
-  ).then((rows) => rows ?? []);
 }
 
 /** Store (or replace) the pending value of one cell. */

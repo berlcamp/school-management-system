@@ -11,6 +11,9 @@ import {
 import { LearnerSexGroupRow } from "@/components/LearnerSexGroupHeader";
 import { SchoolCalendarNotice } from "@/components/SchoolCalendarNotice";
 import { useSchoolSettings } from "@/hooks/useSchoolSettings";
+import { useUpsertQueue } from "@/hooks/useUpsertQueue";
+import { isNetworkError } from "@/lib/offline/db";
+import { NewUpsert, listUpserts } from "@/lib/offline/upsertQueue";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import {
@@ -26,7 +29,7 @@ import {
 import { groupLearnersBySex } from "@/lib/utils/learnerSex";
 import { getCurrentSchoolYear } from "@/lib/utils/schoolYear";
 import { Student } from "@/types";
-import { Loader2 } from "lucide-react";
+import { Loader2, WifiOff } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { ENROLLED_LIFECYCLE_STATUSES } from "@/lib/constants/enrollment";
@@ -58,6 +61,32 @@ function gridKey(studentId: string, date: string): string {
   return `${studentId}:${date}`;
 }
 
+const ATTENDANCE_TABLE = "sms_attendance";
+const ATTENDANCE_CONFLICT = "student_id,section_id,date";
+
+interface AttendanceRow {
+  student_id: string;
+  section_id: string;
+  school_id: string | null;
+  school_year: string;
+  date: string;
+  am_present: boolean | null;
+  pm_present: boolean | null;
+  recorded_by: number | null;
+}
+
+/** An attendance row as an offline queue entry (ids, date and flags only). */
+function toQueued(row: AttendanceRow): NewUpsert {
+  return {
+    table: ATTENDANCE_TABLE,
+    onConflict: ATTENDANCE_CONFLICT,
+    scope: String(row.section_id),
+    rowKey: `${row.section_id}:${row.student_id}:${row.date}`,
+    row: { ...row },
+    label: `Attendance on ${row.date}`,
+  };
+}
+
 /** Shaded, non-interactive cell standing in for a session with no class. */
 function ClosedCell({ title, last }: { title: string; last?: boolean }) {
   return (
@@ -80,6 +109,7 @@ const StudentRow = React.memo(function StudentRow({
   grid,
   canEdit,
   savingKeys,
+  pendingKeys,
   onToggle,
 }: {
   student: Student;
@@ -88,6 +118,8 @@ const StudentRow = React.memo(function StudentRow({
   grid: AttendanceGrid;
   canEdit: boolean;
   savingKeys: Set<string>;
+  /** Cells kept on this device while offline, not yet sent. */
+  pendingKeys: Set<string>;
   onToggle: (studentId: string, date: string, period: "am" | "pm") => void;
 }) {
   // Only sessions the school actually held can be counted, present or absent.
@@ -110,11 +142,20 @@ const StudentRow = React.memo(function StudentRow({
         const key = gridKey(student.id, day.date);
         const cell = grid[key];
         const isSaving = savingKeys.has(key);
+        const pending = pendingKeys.has(key)
+          ? " bg-amber-50"
+          : "";
+        const pendingTitle = pending
+          ? "Kept on this device — not yet sent to the server."
+          : undefined;
         const closedLabel = describeDay(day);
         return (
           <React.Fragment key={day.date}>
             {day.am ? (
-              <td className="border-r border-border/50 px-0.5 py-1.5 text-center w-8 min-w-8">
+              <td
+                title={pendingTitle}
+                className={`border-r border-border/50 px-0.5 py-1.5 text-center w-8 min-w-8${pending}`}
+              >
                 {isSaving ? (
                   <div className="flex justify-center">
                     <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
@@ -132,7 +173,10 @@ const StudentRow = React.memo(function StudentRow({
               <ClosedCell title={closedLabel} />
             )}
             {day.pm ? (
-              <td className="border-r border-border px-0.5 py-1.5 text-center w-8 min-w-8">
+              <td
+                title={pendingTitle}
+                className={`border-r border-border px-0.5 py-1.5 text-center w-8 min-w-8${pending}`}
+              >
                 {isSaving ? (
                   <div className="flex justify-center">
                     <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
@@ -177,6 +221,26 @@ export function MonthlyAttendanceModal({
   const [savingKeys, setSavingKeys] = useState<Set<string>>(new Set());
   const user = useAppSelector((state) => state.user.user);
   const isMounted = useRef(true);
+
+  // Offline queue: a change that cannot reach the server is kept on this
+  // device and sent when the connection returns (lib/offline/upsertQueue.ts).
+  const ownerId = user?.id ?? null;
+  const queue = useUpsertQueue(ownerId, ATTENDANCE_TABLE, {
+    onRefused: (entry, message) => {
+      toast.error(`An attendance change kept offline was not saved: ${message}`);
+      if (entry.scope === String(sectionId) && isMounted.current) fetchData();
+    },
+  });
+  const pendingKeys = useMemo(
+    () =>
+      new Set(
+        queue.queued
+          .filter((q) => q.scope === String(sectionId))
+          .map((q) => gridKey(String(q.row.student_id), String(q.row.date)))
+      ),
+    [queue.queued, sectionId]
+  );
+  const failedHere = queue.failed.filter((f) => f.scope === String(sectionId));
 
   const isPreviousYear = schoolYear !== getCurrentSchoolYear();
   const { settings, isLoading: settingsLoading } = useSchoolSettings(true, user?.school_id);
@@ -281,6 +345,23 @@ export function MonthlyAttendanceModal({
         });
       }
 
+      // Changes kept offline and not yet sent are shown over the server's.
+      if (ownerId) {
+        try {
+          const queued = await listUpserts(ownerId, ATTENDANCE_TABLE);
+          queued
+            .filter((q) => q.scope === String(sectionId))
+            .forEach((q) => {
+              newGrid[gridKey(String(q.row.student_id), String(q.row.date))] = {
+                am: (q.row.am_present as boolean | null) ?? false,
+                pm: (q.row.pm_present as boolean | null) ?? false,
+              };
+            });
+        } catch {
+          // Storage blocked: nothing can have been queued.
+        }
+      }
+
       // Check section adviser permission
       const { data: sectionData } = await supabase
         .from("sms_sections")
@@ -306,38 +387,48 @@ export function MonthlyAttendanceModal({
       studentId: string,
       date: string,
       am: boolean | null,
-      pm: boolean | null
+      pm: boolean | null,
+      previous: CellData | undefined
     ) => {
       const key = gridKey(studentId, date);
+      const row: AttendanceRow = {
+        student_id: studentId,
+        section_id: sectionId,
+        school_id: schoolId,
+        school_year: schoolYear,
+        date,
+        am_present: am,
+        pm_present: pm,
+        recorded_by: user?.system_user_id ?? null,
+      };
       setSavingKeys((prev) => new Set(prev).add(key));
       try {
-        const { error } = await supabase.from("sms_attendance").upsert(
-          {
-            student_id: studentId,
-            section_id: sectionId,
-            school_id: schoolId,
-            school_year: schoolYear,
-            date,
-            am_present: am,
-            pm_present: pm,
-            recorded_by: user?.system_user_id ?? null,
-          },
-          { onConflict: "student_id,section_id,date", ignoreDuplicates: false }
-        );
+        // Offline, or older changes still waiting: queue behind them, so a
+        // late-arriving older value can never overwrite this one.
+        if (queue.offline || queue.queued.length > 0) {
+          if (await queue.enqueue([toQueued(row)], { lost: queue.offline })) return;
+          throw new Error("This browser cannot keep changes offline.");
+        }
+        const { error } = await supabase
+          .from(ATTENDANCE_TABLE)
+          .upsert(row, { onConflict: ATTENDANCE_CONFLICT, ignoreDuplicates: false });
+        if (error && isNetworkError(error)) {
+          if (await queue.enqueue([toQueued(row)], { lost: true })) return;
+          throw new Error("You are offline and this browser cannot keep changes.");
+        }
         if (error) throw error;
       } catch (err) {
         console.error("Auto-save error:", err);
-        toast.error("Failed to save. Please try again.");
-        // Revert optimistic update
+        toast.error(
+          err instanceof Error && !("code" in err)
+            ? `${err.message} The change was not saved.`
+            : "Failed to save. Please try again."
+        );
+        // Put the cell back to what it was before the click.
         setGrid((prev) => {
           const next = { ...prev };
-          const cell = next[key];
-          if (cell) {
-            // Toggle back
-            next[key] = { ...cell };
-          } else {
-            delete next[key];
-          }
+          if (previous) next[key] = previous;
+          else delete next[key];
           return next;
         });
       } finally {
@@ -348,7 +439,7 @@ export function MonthlyAttendanceModal({
         });
       }
     },
-    [sectionId, schoolId, schoolYear, user?.system_user_id]
+    [sectionId, schoolId, schoolYear, user?.system_user_id, queue]
   );
 
   const dayIndex = useMemo(
@@ -376,7 +467,8 @@ export function MonthlyAttendanceModal({
           studentId,
           date,
           day.am ? updated.am : null,
-          day.pm ? updated.pm : null
+          day.pm ? updated.pm : null,
+          prev[key]
         );
 
         return next;
@@ -404,7 +496,7 @@ export function MonthlyAttendanceModal({
     });
 
     // Batch save all cells
-    const entries = students.flatMap((student) =>
+    const entries: AttendanceRow[] = students.flatMap((student) =>
       openDays.map((day) => ({
         student_id: student.id,
         section_id: sectionId,
@@ -417,15 +509,37 @@ export function MonthlyAttendanceModal({
       }))
     );
 
+    const keep = async (rows: AttendanceRow[], lost: boolean) => {
+      if (await queue.enqueue(rows.map(toQueued), { lost })) {
+        toast.success(
+          lost
+            ? "All marked present. You are offline: the changes are kept on this device and sent when the connection returns."
+            : "All students marked present for the month"
+        );
+      } else {
+        toast.error("This browser cannot keep changes offline. Nothing was saved.");
+        fetchData();
+      }
+    };
+    if (queue.offline || queue.queued.length > 0) {
+      await keep(entries, queue.offline);
+      return;
+    }
+
     // Upsert in batches of 500
     const batchSize = 500;
     let hasError = false;
     for (let i = 0; i < entries.length; i += batchSize) {
       const batch = entries.slice(i, i + batchSize);
-      const { error } = await supabase.from("sms_attendance").upsert(batch, {
-        onConflict: "student_id,section_id,date",
+      const { error } = await supabase.from(ATTENDANCE_TABLE).upsert(batch, {
+        onConflict: ATTENDANCE_CONFLICT,
         ignoreDuplicates: false,
       });
+      if (error && isNetworkError(error)) {
+        // The batches already sent are saved; keep the rest.
+        await keep(entries.slice(i), true);
+        return;
+      }
       if (error) {
         console.error("Batch save error:", error);
         hasError = true;
@@ -439,7 +553,8 @@ export function MonthlyAttendanceModal({
     } else {
       toast.success("All students marked present for the month");
     }
-  }, [canEdit, yearLocked, students, days, sectionId, schoolId, schoolYear, user?.system_user_id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEdit, yearLocked, students, days, sectionId, schoolId, schoolYear, user?.system_user_id, queue]);
 
   const effectiveCanEdit = canEdit && !yearLocked && !settingsLoading;
   const isSaving = savingKeys.size > 0;
@@ -469,6 +584,65 @@ export function MonthlyAttendanceModal({
               )}
             </div>
           </div>
+          {effectiveCanEdit && queue.offline && (
+            <div className="mt-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>You are offline.</strong>{" "}
+                {queue.storageOk
+                  ? "Keep marking attendance: changes are kept on this device and sent automatically when the connection returns. Do not clear this browser's data before they are sent."
+                  : "This browser cannot keep changes offline (its storage is blocked), so changes made now will not be saved. Wait for the connection to return."}
+                {pendingKeys.size > 0 && (
+                  <>
+                    {" "}
+                    <strong>
+                      {pendingKeys.size} day{pendingKeys.size === 1 ? "" : "s"}
+                    </strong>{" "}
+                    waiting to be sent.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {!queue.offline && queue.queued.length > 0 && (
+            <div className="mt-2 flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              Sending {queue.queued.length} attendance change
+              {queue.queued.length === 1 ? "" : "s"} kept while offline…
+            </div>
+          )}
+          {failedHere.length > 0 && (
+            <div className="mt-2 space-y-1 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">
+              <p className="font-semibold">
+                {failedHere.length} attendance change
+                {failedHere.length === 1 ? "" : "s"} kept offline could not be
+                saved. Mark {failedHere.length === 1 ? "it" : "them"} again if
+                still needed.
+              </p>
+              {failedHere.map((f) => {
+                const learner = students.find(
+                  (st) => String(st.id) === String(f.row.student_id)
+                );
+                return (
+                  <div key={f.key} className="flex items-center gap-2">
+                    <span>
+                      {learner
+                        ? `${learner.last_name}, ${learner.first_name}`
+                        : "A learner"}{" "}
+                      · {String(f.row.date)} — {f.message}
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-auto underline"
+                      onClick={() => queue.dismiss(f.key)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <div className="flex items-center gap-4 text-xs text-muted-foreground mt-1">
             <span>Unchecked = Present (0.5 per period) | Checked = Absent | AM + PM = 1.0 day</span>
             <span>|</span>
@@ -587,6 +761,7 @@ export function MonthlyAttendanceModal({
                           grid={grid}
                           canEdit={effectiveCanEdit}
                           savingKeys={savingKeys}
+                          pendingKeys={pendingKeys}
                           onToggle={handleToggle}
                         />
                       ))}
