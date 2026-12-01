@@ -14,13 +14,55 @@ import { useAppDispatch, useAppSelector } from "@/lib/redux/hook";
 import { addList } from "@/lib/redux/listSlice";
 import { supabase } from "@/lib/supabase/client";
 import { visibleTierFilter } from "@/lib/utils/examVisibility";
+import { isTeacherRole } from "@/lib/constants/userTypes";
+import {
+  type ExamTosScope,
+  type TeacherLoadSubject,
+  examInTeacherLoad,
+} from "@/lib/utils/examSubjectScope";
 import { escapeIlikePattern } from "@/lib/utils";
 import { FileText, Plus } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import toast from "react-hot-toast";
 
 const TOS_JOIN =
   "*, tos:tos_id!inner(subject_name, grade_level, exam_type, grading_period, school_year, title)";
+
+/**
+ * The subjects a teacher is scheduled for, every school year, with the grade
+ * level of the section they meet in.
+ */
+async function fetchTeacherLoad(teacherId: number): Promise<TeacherLoadSubject[]> {
+  const { data, error } = await supabase
+    .from("sms_subject_schedules")
+    .select(
+      "subject_id, school_year, section:section_id(grade_level), subject:subject_id(name, grade_level, mapeh_component, tle_component)",
+    )
+    .eq("teacher_id", teacherId);
+  if (error) throw error;
+  const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? v[0] ?? null : v);
+  return (data ?? []).flatMap((row) => {
+    const subject = one(row.subject as never) as {
+      name: string;
+      grade_level: number | null;
+      mapeh_component: string | null;
+      tle_component: string | null;
+    } | null;
+    const section = one(row.section as never) as { grade_level: number | null } | null;
+    if (!subject) return [];
+    return [
+      {
+        subject_id: String(row.subject_id),
+        name: subject.name,
+        grade_level: section?.grade_level ?? subject.grade_level,
+        school_year: String(row.school_year),
+        mapeh_component: subject.mapeh_component,
+        tle_component: subject.tle_component,
+      },
+    ];
+  });
+}
 
 export default function Page() {
   const [totalCount, setTotalCount] = useState(0);
@@ -55,22 +97,68 @@ export default function Page() {
       // Division-authored + this school's shared + this teacher's own (160) —
       // and, for the school head or a super admin, every exam at the active school (the
       // head answers for the school's papers; the super admin walks the scan flow end to end).
+      const keywordFilter = filter.keyword
+        ? `title.ilike.%${escapeIlikePattern(filter.keyword)}%,version_label.ilike.%${escapeIlikePattern(filter.keyword)}%`
+        : null;
+      const tierFilter = visibleTierFilter(userId, schoolId, userType);
+
       let query = supabase
         .from("sms_exams")
         .select(TOS_JOIN, { count: "exact" })
-        .or(visibleTierFilter(userId, schoolId, userType));
-
-      if (filter.keyword) {
-        const escaped = escapeIlikePattern(filter.keyword);
-        query = query.or(
-          `title.ilike.%${escaped}%,version_label.ilike.%${escaped}%`,
-        );
-      }
+        .or(tierFilter);
+      if (keywordFilter) query = query.or(keywordFilter);
       if (filter.grade_level !== undefined) {
         query = query.eq("tos.grade_level", filter.grade_level);
       }
       if (filter.school_year) {
         query = query.eq("tos.school_year", filter.school_year);
+      }
+
+      // A teacher sees their own exams and those for the subjects and grade
+      // levels they are scheduled to teach (lib/utils/examSubjectScope.ts).
+      // The matching ids are found first so the page and its count stay right.
+      if (isTeacherRole(userType)) {
+        try {
+          const [load, candidates] = await Promise.all([
+            fetchTeacherLoad(Number(userId)),
+            (() => {
+              let ids = supabase
+                .from("sms_exams")
+                .select(
+                  "id, created_by, tos:tos_id!inner(subject_id, subject_name, grade_level, school_year)",
+                )
+                .or(tierFilter);
+              if (keywordFilter) ids = ids.or(keywordFilter);
+              if (filter.grade_level !== undefined) {
+                ids = ids.eq("tos.grade_level", filter.grade_level);
+              }
+              if (filter.school_year) {
+                ids = ids.eq("tos.school_year", filter.school_year);
+              }
+              return ids.limit(5000);
+            })(),
+          ]);
+          if (candidates.error) throw candidates.error;
+          const allowed = (candidates.data ?? [])
+            .filter((e) => {
+              if (String(e.created_by) === String(userId)) return true;
+              const tos = (Array.isArray(e.tos) ? e.tos[0] : e.tos) as ExamTosScope | null;
+              return !!tos && examInTeacherLoad(tos, load);
+            })
+            .map((e) => Number(e.id));
+          if (!isMounted) return;
+          if (allowed.length === 0) {
+            dispatch(addList([]));
+            setTotalCount(0);
+            setLoading(false);
+            return;
+          }
+          query = query.in("id", allowed);
+        } catch (err) {
+          console.error(err);
+          if (!isMounted) return;
+          toast.error("Could not load your subjects; showing every exam you can open.");
+        }
       }
 
       const { data, count, error } = await query
@@ -132,7 +220,9 @@ export default function Page() {
               filter.grade_level !== undefined ||
               filter.school_year
                 ? "Try adjusting your search criteria"
-                : "Create an exam from a TOS, or ones shared by the division will appear here"}
+                : isTeacherRole(userType)
+                  ? "Create an exam from a TOS. Exams shared by your school or the division appear here for the subjects and grade levels you are scheduled to teach."
+                  : "Create an exam from a TOS, or ones shared by the division will appear here"}
             </p>
           </div>
         ) : (
