@@ -84,4 +84,20 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
   });
   expect(styles).toEqual({ part: "auto", head: "avoid", question: "avoid" });
 
+  // The questionnaire prints in Century Gothic at 14px, directions included.
+  const font = await print.evaluate((root) => {
+    const directions = [...root.querySelectorAll("p")].find((p) =>
+      p.textContent?.startsWith("Directions:"),
+    )!;
+    const preview = root.querySelector(".exam-preview")!;
+    return {
+      family: getComputedStyle(preview).fontFamily,
+      size: getComputedStyle(preview).fontSize,
+      directions: getComputedStyle(directions).fontSize,
+    };
+  });
+  expect(font.family).toMatch(/^"Century Gothic"/);
+  expect(font.size).toBe("14px");
+  expect(font.directions).toBe("14px");
+
 });

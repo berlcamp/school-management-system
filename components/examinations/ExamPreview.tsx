@@ -129,7 +129,7 @@ function QuestionBody({ q }: { q: ExamPreviewQuestion }) {
       {/* True / False */}
       {(q.question_type === "true_false" ||
         q.question_type === "modified_true_false") && (
-        <p className="mt-1 text-[11px] text-neutral-600">
+        <p className="mt-1 text-neutral-600">
           _________{" "}
           {q.question_type === "modified_true_false"
             ? "(write TRUE, or the correct word if false)"
@@ -198,25 +198,33 @@ export function ExamPreview({
   const parts = groupExamParts(questions, sections);
 
   return (
-    <div className="exam-preview text-[12px] leading-relaxed text-black">
+    <div
+      className="exam-preview text-[14px] leading-relaxed text-black"
+      // Century Gothic ships with Windows / Microsoft Office; a machine without
+      // it prints in the nearest geometric sans instead.
+      style={{
+        fontFamily:
+          '"Century Gothic", CenturyGothic, "URW Gothic", AppleGothic, sans-serif',
+      }}
+    >
       {/* Heading */}
       <div className="mb-4 text-center">
-        <h2 className="text-sm font-bold uppercase">{title}</h2>
-        <p className="text-xs font-semibold">
+        <h2 className="text-[16px] font-bold uppercase">{title}</h2>
+        <p className="font-semibold">
           SY {header.school_year} · {header.version_label}
         </p>
-        <p className="text-[11px]">
+        <p>
           {header.subject_name} · {getGradeLevelLabel(header.grade_level)}
         </p>
       </div>
 
-      <div className="mb-4 flex justify-between text-[11px]">
+      <div className="mb-4 flex justify-between">
         <span>Name: _______________________________</span>
         <span>Score: __________</span>
       </div>
 
       {header.instructions && (
-        <p className="mb-3 text-[11px] italic">{header.instructions}</p>
+        <p className="mb-3 italic">{header.instructions}</p>
       )}
 
       <div className="space-y-4">
@@ -230,7 +238,7 @@ export function ExamPreview({
               <p className="font-bold">
                 Part {toRoman(part.partNo)}. {getExamQuestionTypeLabel(part.type)}
               </p>
-              <p className="mb-2 text-[11px] italic">
+              <p className="mb-2 italic">
                 Directions:{" "}
                 {part.section?.instructions?.trim() ||
                   EXAM_DEFAULT_DIRECTIONS[part.type]}
@@ -259,8 +267,8 @@ export function ExamPreview({
       {/* Answer key */}
       {showAnswerKey && (
         <div className="mt-8 border-t border-black pt-3">
-          <h3 className="mb-2 text-sm font-bold uppercase">Answer Key</h3>
-          <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11px] sm:grid-cols-3">
+          <h3 className="mb-2 font-bold uppercase">Answer Key</h3>
+          <div className="grid grid-cols-2 gap-x-8 gap-y-1 sm:grid-cols-3">
             {questions.map((q) => (
               <div key={q.item_number}>
                 <span className="font-semibold">
