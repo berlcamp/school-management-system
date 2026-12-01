@@ -35,7 +35,72 @@ describe("subjectFamily", () => {
   });
 });
 
+describe("subjectFamily on names as typed on production", () => {
+  const cases: [string, string][] = [
+    // GMRC (Grades 1-6) and Values Education (7-10)
+    ["Good Manners and Right Conduct 6", "gmrc"],
+    ["GMRC", "gmrc"],
+    ["GMRC4", "gmrc"],
+    ["GMRC/ESP", "gmrc"],
+    ["Good Moral and Right Conduct - Grade 4", "gmrc"],
+    ["GOOD MANNERS AND RIGHT CONDUCT- NEWTON-RANOCO", "gmrc"],
+    ["Values Education", "gmrc"],
+    ["ESP/Val Ed", "gmrc"],
+    ["Edukasyon sa Pagpapakatao", "gmrc"],
+    // MAPEH and its components
+    ["MAPEH - GRADE 6", "mapeh"],
+    ["MAPEH 10 TERM 1 EXAMINATION", "mapeh"],
+    ["Music, Arts, Physical Education, and Health", "mapeh"],
+    ["Component 1 : Music and Arts", "mapeh"],
+    ["Component 2: PE and Health", "mapeh"],
+    ["P.E and Health", "mapeh"],
+    ["Music/Art", "mapeh"],
+    // Araling Panlipunan
+    ["TERM 1 EXAM Araling Panlipunan 9", "araling panlipunan"],
+    ["ARAL PAN 6", "araling panlipunan"],
+    ["ARAL. .PAN", "araling panlipunan"],
+    ["Aralin Panlipunan", "araling panlipunan"],
+    ["AP", "araling panlipunan"],
+    // TLE / EPP
+    ["Technology & Livelihood Education", "tle"],
+    ["TECHNOLOGY LIVELIHOOD EDUCATION 6", "tle"],
+    ["Technology ang Livelihood Education", "tle"],
+    ["Edukasyong Pantahan at Pangkabuhayan", "epp"],
+    ["TLE/EPP", "tle_epp"],
+    // Core subjects, matched on the whole name
+    ["MATH 6", "mathematics"],
+    ["FIL 6", "filipino"],
+    ["English 07", "english"],
+    ["READING AND LETERACY", "reading and literacy"],
+    ["Reading & Literacy", "reading and literacy"],
+  ];
+  it.each(cases)("%s → %s", (name, family) => {
+    expect(subjectFamily(name)).toBe(family);
+  });
+
+  it("keeps the ARAL programme and other subjects apart from the core subjects", () => {
+    expect(subjectFamily("ARAL Math")).toBe("aral math");
+    expect(subjectFamily("ARAL Reading")).toBe("aral reading");
+    expect(subjectFamily("General Mathematics")).toBe("general mathematics");
+    expect(subjectFamily("Filipino sa Piling Larang")).toBe("filipino sa piling larang");
+    expect(subjectFamily("Personal Development")).toBe("personal development");
+    expect(subjectFamily("Homeroom Guidance")).toBe("homeroom guidance");
+  });
+});
+
 describe("examInTeacherLoad", () => {
+  it("shows a Grade 6 GMRC and MAPEH teacher both division exams", () => {
+    const load6 = [
+      load({ subject_id: "2062", name: "Good Manners and Right Conduct 6", grade_level: 6 }),
+      load({ subject_id: "2060", name: "Music and Arts 6", grade_level: 6, mapeh_component: "music_arts" }),
+      load({ subject_id: "4754", name: "Physical Education and Health 6", grade_level: 6, mapeh_component: "pe_health" }),
+    ];
+    expect(examInTeacherLoad(tos("GMRC", 6), load6)).toBe(true);
+    expect(examInTeacherLoad(tos("MAPEH", 6), load6)).toBe(true);
+    expect(examInTeacherLoad(tos("GMRC", 5), load6)).toBe(false);
+    expect(examInTeacherLoad(tos("English", 6), load6)).toBe(false);
+  });
+
   it("matches the same subject and grade in the same school year", () => {
     expect(examInTeacherLoad(tos("English", 5), [load({ name: "ENGLISH 5" })])).toBe(true);
   });

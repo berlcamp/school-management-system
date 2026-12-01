@@ -29,32 +29,64 @@ export interface ExamTosScope {
   school_year: string | null;
 }
 
-const MAPEH_NAMES = /^(mapeh|music|arts?|music and arts|music & arts|physical education|pe|health|pe and health|pe & health)$/;
+/**
+ * Learning areas recognised by keyword, because both sides are typed freely:
+ * on production a TOS says "GMRC", "Values Education", "MAPEH - GRADE 6" or
+ * "TERM 1 EXAM Araling Panlipunan 9", and a school's subject says "Good
+ * Manners and Right Conduct 6", "GMRC/ESP", "Aral Pan" or "Component 1 :
+ * Music and Arts". First match wins. GMRC (Grades 1-6) and Values Education
+ * (7-10) are one family; the grade check keeps them apart.
+ *
+ * The ARAL programme ("ARAL Math", "ARAL Reading") must not read as the
+ * subject, which is why Mathematics, English, Filipino and Science are
+ * matched on the whole name, not on a word inside it.
+ */
+const FAMILY_RULES: [string, RegExp][] = [
+  ["gmrc", /\bgmrc\b|good (manners|moral)|\bval(ues)? ?ed(ucation)?\b|\besp\b|edukasyon sa pagpapakatao/],
+  ["tle_epp", /(\btle\b|livelihood education).*\bepp\b|\bepp\b.*(\btle\b|livelihood education)/],
+  ["epp", /\bepp\b|edukasyong? (sa )?(pantahanan|pantahan)/],
+  ["tle", /\btle\b|(technology|technical|technolgy)( and| ang| &)? livelihood/],
+  ["mapeh", /\bmapeh\b|\bmusic\b|physical education|\bp\.? ?e\b|\bhealth\b|^arts?$/],
+  ["araling panlipunan", /araling? panlipunan|^aral\W*pan$|^ap$/],
+  ["makabansa", /\bmakabansa\b/],
+  ["reading and literacy", /^reading (and |& )?l[ie]teracy$|^reading literacy$/],
+  ["mathematics", /^math(ematics)?$/],
+  ["english", /^english$/],
+  ["filipino", /^fil(ipino)?$/],
+  ["science", /^science$/],
+];
 
 /**
- * The comparable family of a subject name: lower case, no trailing grade
- * number ("English 5" → "english"), and MAPEH / TLE / EPP components folded
- * into their learning area.
+ * The comparable family of a subject name: a learning area from
+ * FAMILY_RULES, or else the lower-cased name without a trailing grade
+ * ("Journalism 5" → "journalism"). MAPEH / TLE / EPP components fold into
+ * their learning area.
  */
 export function subjectFamily(
   name: string | null | undefined,
   components: { mapeh_component?: string | null; tle_component?: string | null } = {},
 ): string {
   if (components.mapeh_component) return "mapeh";
-  let n = (name ?? "")
+  const n = (name ?? "")
     .toLowerCase()
+    .replace(/\b(term|quarter|grading)\s*\d+\s*(exam(ination)?|test)?\b/g, " ")
+    .replace(/\b(grade|gr\.?)\s*\d{1,2}\b/g, " ")
+    .replace(/\btos\b/g, " ")
+    .replace(/[\s\-:]+$/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/\s+(\d{1,2}|[ivx]+)$/, "")
+    .replace(/\s*(\d{1,2}|[ivx]+)$/, "")
+    .replace(/[\s\-:]+$/g, "")
     .trim();
-  if (MAPEH_NAMES.test(n)) return "mapeh";
-  if (/^(epp|edukasyong pantahanan)/.test(n)) return "epp";
-  if (/^(tle|technology and livelihood)/.test(n)) return "tle";
-  if (components.tle_component) {
-    // A tagged component with a school-chosen name ("ICT 6", "Cookery 8").
-    return "tle_epp";
+  for (const [family, re] of FAMILY_RULES) {
+    if (re.test(n)) {
+      // A tagged component whose name also says EPP or TLE still fits both.
+      if (components.tle_component && (family === "epp" || family === "tle")) return "tle_epp";
+      return family;
+    }
   }
-  if (n === "math") n = "mathematics";
+  // A tagged component with a school-chosen name ("ICT 6", "Cookery 8").
+  if (components.tle_component) return "tle_epp";
   return n;
 }
 
