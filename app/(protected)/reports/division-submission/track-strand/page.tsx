@@ -27,12 +27,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  SHS_STRANDS,
-  SHS_TRACKS,
-  getTrackForStrand,
-  getTrackLabel,
-} from "@/lib/constants";
+import { useShsCatalogue } from "@/hooks/useShsCatalogue";
+import { groupCatalogue } from "@/lib/utils/shsCatalogue";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { getCurrentSchoolYear } from "@/lib/utils/schoolYear";
@@ -46,6 +42,8 @@ const GRADE_LEVELS = [11, 12] as const;
 
 type RowKey = `${string}|${11 | 12}`;
 interface RowState {
+  /** The track it was saved under; kept for a strand no longer in the list. */
+  track?: string;
   strand: string;
   grade_level: 11 | 12;
   male: number;
@@ -74,26 +72,13 @@ export default function Page() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notes, setNotes] = useState("");
+  // The division office's track & strand list (migration 241).
+  const shs = useShsCatalogue();
 
   const isSchoolUser =
     !!user?.school_id &&
     user.type !== "division_admin" &&
     user.type !== "division_type";
-
-  const emptyRows = useCallback((): Record<RowKey, RowState> => {
-    const map: Record<string, RowState> = {};
-    for (const s of SHS_STRANDS) {
-      for (const gl of GRADE_LEVELS) {
-        map[`${s.code}|${gl}`] = {
-          strand: s.code,
-          grade_level: gl,
-          male: 0,
-          female: 0,
-        };
-      }
-    }
-    return map as Record<RowKey, RowState>;
-  }, []);
 
   const loadSubmission = useCallback(async () => {
     if (!isSchoolUser || !user?.school_id) return;
@@ -132,11 +117,12 @@ export default function Page() {
 
       const { data: detail, error: detErr } = await supabase
         .from("sms_report_track_strand_rows")
-        .select("strand, grade_level, male, female")
+        .select("track, strand, grade_level, male, female")
         .eq("submission_id", header.id);
       if (detErr) throw detErr;
 
-      const next = emptyRows();
+      // Rows are created on first edit; the table renders 0/0 for the rest.
+      const next = {} as Record<RowKey, RowState>;
       for (const d of (detail as RowState[]) || []) {
         const key = `${d.strand}|${d.grade_level}` as RowKey;
         next[key] = { ...d, male: Number(d.male), female: Number(d.female) };
@@ -147,7 +133,7 @@ export default function Page() {
     } finally {
       setLoading(false);
     }
-  }, [isSchoolUser, user?.school_id, sy, semester, emptyRows]);
+  }, [isSchoolUser, user?.school_id, sy, semester]);
 
   useEffect(() => {
     loadSubmission();
@@ -160,7 +146,9 @@ export default function Page() {
       const payload = Object.values(rows)
         .filter((r) => r.male > 0 || r.female > 0)
         .map((r) => ({
-          track: getTrackForStrand(r.strand) ?? "academic",
+          // The strand's current track; a strand the division has since
+          // removed from the list keeps the track it was saved under.
+          track: shs.trackForStrand(r.strand) ?? r.track ?? "academic",
           strand: r.strand,
           grade_level: r.grade_level,
           male: Math.max(0, Math.floor(r.male)),
@@ -213,14 +201,50 @@ export default function Page() {
     for (const r of Object.values(rows)) {
       male += r.male;
       female += r.female;
-      const tr = getTrackForStrand(r.strand) ?? "academic";
+      const tr = shs.trackForStrand(r.strand) ?? r.track ?? "academic";
       const current = byTrack.get(tr) ?? { male: 0, female: 0 };
       current.male += r.male;
       current.female += r.female;
       byTrack.set(tr, current);
     }
     return { male, female, total: male + female, byTrack };
-  }, [rows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, shs.catalogue]);
+
+  // Tracks and their strands from the division's list. A retired strand stays
+  // on the form while this submission holds figures for it.
+  const groups = useMemo(() => {
+    const withCounts = Object.values(rows)
+      .filter((r) => r.male > 0 || r.female > 0)
+      .map((r) => r.strand);
+    const grouped = groupCatalogue(shs.catalogue, withCounts);
+    // A saved strand the list does not know at all is shown under its saved
+    // track, so its figures are never silently dropped.
+    const known = new Set(shs.catalogue.strands.map((s) => s.code));
+    const orphans = Object.values(rows).filter(
+      (r) => (r.male > 0 || r.female > 0) && !known.has(r.strand),
+    );
+    if (orphans.length === 0) return grouped;
+    const codes = [...new Set(orphans.map((r) => r.strand))];
+    return [
+      ...grouped,
+      {
+        track: {
+          code: "__other",
+          label: "Not in the division list",
+          sort_order: 999,
+          is_active: true,
+        },
+        strands: codes.map((code, i) => ({
+          code,
+          track_code: "__other",
+          label: code,
+          sort_order: i,
+          is_active: false,
+        })),
+      },
+    ];
+  }, [rows, shs.catalogue]);
 
   const setRow = (
     strand: string,
@@ -289,7 +313,8 @@ export default function Page() {
         </div>
         <p className="text-sm text-muted-foreground">
           Enter SHS learner counts per strand, Grade 11 and Grade 12. Leave a
-          row at 0/0 if not offered.
+          row at 0/0 if not offered. Missing a track or strand? The division
+          office maintains the list.
         </p>
       </div>
 
@@ -334,26 +359,25 @@ export default function Page() {
           </CardContent>
         </Card>
 
-        {SHS_TRACKS.map((track) => {
-          const strandsInTrack = SHS_STRANDS.filter(
-            (s) => s.track === track.value,
-          );
-          const trackTotal = totals.byTrack.get(track.value) ?? {
+        {groups.map(({ track, strands: strandsInTrack }) => {
+          const trackTotal = totals.byTrack.get(track.code) ?? {
             male: 0,
             female: 0,
           };
           return (
-            <Card key={track.value}>
+            <Card key={track.code}>
               <CardHeader>
                 <CardTitle className="text-base">
-                  {track.label} track
+                  {track.code === "__other"
+                    ? track.label
+                    : `${track.label} track`}
                 </CardTitle>
                 <CardDescription>
                   M/F counts by strand and grade level.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {loading ? (
+                {loading || shs.loading ? (
                   <Skeleton className="h-20 w-full" />
                 ) : (
                   <div className="app__table_shell">
@@ -389,6 +413,11 @@ export default function Page() {
                               <TableRow key={`${s.code}-${gl}`}>
                                 <TableCell className="font-medium">
                                   {s.label}
+                                  {!s.is_active && (
+                                    <Badge variant="outline" className="ml-2 text-[10px]">
+                                      Retired
+                                    </Badge>
+                                  )}
                                 </TableCell>
                                 <TableCell>G{gl}</TableCell>
                                 <TableCell className="text-right">
@@ -484,7 +513,10 @@ export default function Page() {
 
         <div className="text-xs text-muted-foreground">
           Tracks:{" "}
-          {SHS_TRACKS.map((t) => getTrackLabel(t.value)).join(" · ")}
+          {groups
+            .filter((g) => g.track.code !== "__other")
+            .map((g) => g.track.label)
+            .join(" · ")}
         </div>
       </div>
     </div>

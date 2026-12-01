@@ -26,12 +26,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useSchoolTypeMap } from "@/hooks/useSchoolTypeMap";
-import { SCHOOL_TYPES, SHS_STRANDS, getStrandLabel } from "@/lib/constants";
+import { ShsCatalogueDialog } from "@/components/division-reports/ShsCatalogueDialog";
+import { useShsCatalogue } from "@/hooks/useShsCatalogue";
+import { SCHOOL_TYPES } from "@/lib/constants";
+import { useAppSelector } from "@/lib/redux/hook";
+import { orderedStrandCodes } from "@/lib/utils/shsCatalogue";
 import { supabase } from "@/lib/supabase/client";
 import { exportCsv } from "@/lib/utils/exportCsv";
 import { exportExcel } from "@/lib/utils/exportExcel";
 import { getCurrentSchoolYear } from "@/lib/utils/schoolYear";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, ListTree } from "lucide-react";
 import Link from "next/link";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
@@ -71,6 +75,14 @@ export default function Page() {
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const schoolTypeMap = useSchoolTypeMap();
+  // The division's track & strand list (migration 241): column order and
+  // labels, and — for the division office — the editor.
+  const shs = useShsCatalogue();
+  const getStrandLabel = shs.strandLabel;
+  const user = useAppSelector((state) => state.user.user);
+  const canEditCatalogue =
+    user?.type === "super admin" || user?.type === "division_admin";
+  const [catalogueOpen, setCatalogueOpen] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -168,11 +180,15 @@ export default function Page() {
     const schools = Array.from(map.values()).sort((a, b) =>
       a.school_name.localeCompare(b.school_name),
     );
-    const strandsInUse = SHS_STRANDS.map((s) => s.code).filter((c) =>
-      strandSet.has(c),
-    );
+    // List order first; a code the list does not know (never expected, but
+    // a report must not drop figures) goes at the end.
+    const ordered = orderedStrandCodes(shs.catalogue);
+    const strandsInUse = [
+      ...ordered.filter((c) => strandSet.has(c)),
+      ...[...strandSet].filter((c) => !ordered.includes(c)).sort(),
+    ];
     return { schools, strandsInUse };
-  }, [filteredRows]);
+  }, [filteredRows, shs.catalogue]);
 
   const grandTotals = useMemo(() => {
     const byStrand = new Map<string, number>();
@@ -278,6 +294,24 @@ export default function Page() {
             </Select>
           </div>
           <SchoolTypeFilter value={schoolType} onChange={setSchoolType} />
+          {canEditCatalogue && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto h-9 self-end"
+              onClick={() => setCatalogueOpen(true)}
+            >
+              <ListTree className="mr-2 h-4 w-4" />
+              Manage tracks &amp; strands
+            </Button>
+          )}
+          <ShsCatalogueDialog
+            open={catalogueOpen}
+            onOpenChange={setCatalogueOpen}
+            catalogue={shs.catalogue}
+            onChanged={shs.reload}
+            readOnly={shs.fromConstants}
+          />
         </>
       }
     >

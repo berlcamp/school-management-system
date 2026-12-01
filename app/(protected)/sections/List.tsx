@@ -12,12 +12,12 @@ import {
 import { useScheduleScope } from "@/hooks/useScheduleScope";
 import {
   getGradeLevelLabel,
-  getStrandLabel,
   isShsGrade,
   SECTION_TYPE_LABELS,
 } from "@/lib/constants";
 import { useAppDispatch, useAppSelector } from "@/lib/redux/hook";
 import { deleteItem } from "@/lib/redux/listSlice";
+import { useShsCatalogue } from "@/hooks/useShsCatalogue";
 import { supabase } from "@/lib/supabase/client";
 import { formatRoomDimension } from "@/lib/utils/roomDimension";
 import { fetchStaffNames } from "@/lib/utils/staff";
@@ -46,6 +46,8 @@ type ItemType = Section;
 const table: string = "sms_sections";
 
 export const List = () => {
+  // Strand names from the division's list (migration 241).
+  const { strandLabel: getStrandLabel } = useShsCatalogue();
   const dispatch = useAppDispatch();
   const list = useSelector((state: RootState) => state.list.value);
   const user = useAppSelector((state) => state.user.user);

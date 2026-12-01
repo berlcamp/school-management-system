@@ -23,8 +23,8 @@ import {
   getGradeLevelLabel,
   getLearningAreaLabel,
   getSchoolTypeLabel,
-  getStrandLabel,
 } from "@/lib/constants";
+import { useShsCatalogue } from "@/hooks/useShsCatalogue";
 import { supabase } from "@/lib/supabase/client";
 import { getCurrentSchoolYear } from "@/lib/utils/schoolYear";
 import {
@@ -107,6 +107,8 @@ const REPORT_LABELS: Record<string, string> = {
 };
 
 export default function Page() {
+  // Strand names from the division's list (migration 241).
+  const { strandLabel: getStrandLabel } = useShsCatalogue();
   const params = useParams();
   const id = Number(params.id);
   const [sy, setSy] = useState(getCurrentSchoolYear());

@@ -40,10 +40,10 @@ import {
   SHS_CURRICULUM_LABELS,
   SHS_CURRICULUM_NOTES,
   SHS_SPECIALIZATION_SUGGESTIONS,
-  SHS_STRANDS,
-  getTrackLabel,
   suggestShsCurriculum,
 } from "@/lib/constants";
+import { useShsCatalogue } from "@/hooks/useShsCatalogue";
+import { groupCatalogue } from "@/lib/utils/shsCatalogue";
 import { formatRoomDimension } from "@/lib/utils/roomDimension";
 import { pickGradeLevelCoordinatorSectionUpdate } from "@/lib/utils/scheduleEditScope";
 import {
@@ -122,6 +122,8 @@ export const AddModal = ({
 
   const dispatch = useAppDispatch();
   const user = useAppSelector((state) => state.user.user);
+  // The division's track & strand list (migration 241).
+  const shs = useShsCatalogue();
 
   const form = useForm<FormType>({
     resolver: zodResolver(FormSchema),
@@ -622,11 +624,18 @@ export const AddModal = ({
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            {SHS_STRANDS.map((st) => (
-                              <SelectItem key={st.code} value={st.code}>
-                                {st.label} ({getTrackLabel(st.track)})
-                              </SelectItem>
-                            ))}
+                            {/* Retired strands are offered only to the
+                                section that already carries one. */}
+                            {groupCatalogue(
+                              shs.catalogue,
+                              field.value ? [field.value] : [],
+                            ).flatMap(({ track, strands }) =>
+                              strands.map((st) => (
+                                <SelectItem key={st.code} value={st.code}>
+                                  {st.label} ({track.label})
+                                </SelectItem>
+                              )),
+                            )}
                           </SelectContent>
                         </Select>
                         <FormDescription className="text-xs">

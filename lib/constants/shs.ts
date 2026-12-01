@@ -1,4 +1,10 @@
 // DepEd Senior High School taxonomy
+//
+// Since migration 241 the track & strand list is kept by the division office in
+// sms_shs_tracks / sms_shs_strands and read through useShsCatalogue(). SHS_TRACKS
+// and SHS_STRANDS below are what 241 seeds and the fallback used before it is
+// applied — do not add a track or strand here; add it at SDO Reports → Track &
+// Strand → Manage tracks & strands.
 
 export type ShsTrack = "academic" | "tvl" | "sports" | "arts_design";
 
