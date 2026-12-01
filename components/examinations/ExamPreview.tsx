@@ -192,6 +192,28 @@ function QuestionBody({ q }: { q: ExamPreviewQuestion }) {
   );
 }
 
+/**
+ * The questionnaire's typeface by grade level: Kindergarten to Grade 2 in
+ * Century Gothic 14px, Grade 3 and up in Bookman Old Style 12px. Both ship
+ * with Windows / Microsoft Office; a machine without them prints in the
+ * nearest look-alike instead.
+ */
+export function questionnaireFont(gradeLevel: number) {
+  return gradeLevel >= 3
+    ? {
+        family:
+          '"Bookman Old Style", Bookman, "URW Bookman", "URW Bookman L", Georgia, serif',
+        size: "12px",
+        titleSize: "14px",
+      }
+    : {
+        family:
+          '"Century Gothic", CenturyGothic, "URW Gothic", AppleGothic, sans-serif',
+        size: "14px",
+        titleSize: "16px",
+      };
+}
+
 export function ExamPreview({
   header,
   questions,
@@ -203,19 +225,18 @@ export function ExamPreview({
   // The printed parts, recovered on the one rule the builder also edits by.
   const parts = groupExamParts(questions, sections);
 
+  const font = questionnaireFont(header.grade_level);
+
   return (
     <div
-      className="exam-preview text-[14px] leading-relaxed text-black"
-      // Century Gothic ships with Windows / Microsoft Office; a machine without
-      // it prints in the nearest geometric sans instead.
-      style={{
-        fontFamily:
-          '"Century Gothic", CenturyGothic, "URW Gothic", AppleGothic, sans-serif',
-      }}
+      className="exam-preview leading-relaxed text-black"
+      style={{ fontFamily: font.family, fontSize: font.size }}
     >
       {/* Heading */}
       <div className="mb-4 text-center">
-        <h2 className="text-[16px] font-bold uppercase">{title}</h2>
+        <h2 className="font-bold uppercase" style={{ fontSize: font.titleSize }}>
+          {title}
+        </h2>
         <p className="font-semibold">
           SY {header.school_year}
         </p>

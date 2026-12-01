@@ -6,7 +6,7 @@
  *
  * Set EXAM_PDF=<path> to also write the printed PDF for inspection.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { EXAM_ID, EXAM_PAPER_OPEN, OWNED_EXAM } from "./support/fixtures";
 import { installSupabaseMock, seedSession } from "./support/supabaseMock";
 
@@ -44,12 +44,13 @@ test.beforeEach(async ({ context, baseURL }) => {
   await seedSession(context, baseURL as string);
 });
 
-test("a long part flows onto the next page instead of jumping to it", async ({ page }) => {
+async function openPrint(page: Page, gradeLevel: number) {
+  const tos = { ...OWNED_EXAM.tos, grade_level: gradeLevel };
   await installSupabaseMock(
     page,
     {
-      sms_exams: [{ ...OWNED_EXAM, tos_id: TOS_ID, instructions: null, is_school_shared: false }],
-      sms_tos: [{ id: TOS_ID, ...OWNED_EXAM.tos }],
+      sms_exams: [{ ...OWNED_EXAM, tos, tos_id: TOS_ID, instructions: null, is_school_shared: false }],
+      sms_tos: [{ id: TOS_ID, ...tos }],
       sms_exam_questions: QUESTIONS,
       sms_exam_options: OPTIONS,
       sms_exam_subitems: [],
@@ -65,12 +66,29 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
     await page.getByRole("menuitem", { name: "View / Print" }).click({ timeout: 2000 });
   }).toPass();
   await expect(page.getByRole("dialog").getByText("Part II.")).toBeVisible();
-
   await page.emulateMedia({ media: "print" });
+  return page.locator("#exam-print-area");
+}
+
+async function fontOf(print: Locator) {
+  return print.evaluate((root) => {
+    const directions = [...root.querySelectorAll("p")].find((p) =>
+      p.textContent?.startsWith("Directions:"),
+    )!;
+    const preview = root.querySelector(".exam-preview")!;
+    return {
+      family: getComputedStyle(preview).fontFamily,
+      size: getComputedStyle(preview).fontSize,
+      directions: getComputedStyle(directions).fontSize,
+    };
+  });
+}
+
+test("a long part flows onto the next page instead of jumping to it", async ({ page }) => {
+  const print = await openPrint(page, 5);
   if (process.env.EXAM_PDF) {
     await page.pdf({ path: process.env.EXAM_PDF, preferCSSPageSize: true });
   }
-  const print = page.locator("#exam-print-area");
   const styles = await print.evaluate((root) => {
     const heading = [...root.querySelectorAll("p")].find((p) => p.textContent?.startsWith("Part II."));
     const head = heading!.parentElement!;
@@ -84,21 +102,11 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
   });
   expect(styles).toEqual({ part: "auto", head: "avoid", question: "avoid" });
 
-  // The questionnaire prints in Century Gothic at 14px, directions included.
-  const font = await print.evaluate((root) => {
-    const directions = [...root.querySelectorAll("p")].find((p) =>
-      p.textContent?.startsWith("Directions:"),
-    )!;
-    const preview = root.querySelector(".exam-preview")!;
-    return {
-      family: getComputedStyle(preview).fontFamily,
-      size: getComputedStyle(preview).fontSize,
-      directions: getComputedStyle(directions).fontSize,
-    };
-  });
-  expect(font.family).toMatch(/^"Century Gothic"/);
-  expect(font.size).toBe("14px");
-  expect(font.directions).toBe("14px");
+  // Grade 3 and up prints in Bookman Old Style at 12px, directions included.
+  const font = await fontOf(print);
+  expect(font.family).toMatch(/^"Bookman Old Style"/);
+  expect(font.size).toBe("12px");
+  expect(font.directions).toBe("12px");
 
   // Choices run down the columns: A above B on the left, C above D on the right.
   const box = async (text: string) =>
@@ -112,4 +120,11 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
   expect(c.y).toBeCloseTo(a.y, 0);
   expect(d.x).toBeCloseTo(c.x, 0);
   expect(d.y).toBeCloseTo(b.y, 0);
+});
+
+test("Kindergarten to Grade 2 prints in Century Gothic at 14px", async ({ page }) => {
+  const font = await fontOf(await openPrint(page, 2));
+  expect(font.family).toMatch(/^"Century Gothic"/);
+  expect(font.size).toBe("14px");
+  expect(font.directions).toBe("14px");
 });
