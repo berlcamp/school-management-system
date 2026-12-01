@@ -211,7 +211,7 @@ export function ExamPreview({
       <div className="mb-4 text-center">
         <h2 className="text-[16px] font-bold uppercase">{title}</h2>
         <p className="font-semibold">
-          SY {header.school_year} · {header.version_label}
+          SY {header.school_year}
         </p>
         <p>
           {header.subject_name} · {getGradeLevelLabel(header.grade_level)}
