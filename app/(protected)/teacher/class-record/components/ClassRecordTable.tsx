@@ -49,6 +49,7 @@ import {
   Plus,
   Printer,
   Undo2,
+  WifiOff,
   X,
   XCircle,
 } from "lucide-react";
@@ -61,6 +62,13 @@ import { ClassRecordSubjectOption } from "../page";
 import { ClassRecordItemModal } from "./ClassRecordItemModal";
 import { DescriptorSummary } from "./DescriptorSummary";
 import { useWideScreen } from "./useWideScreen";
+import { useScoreSync } from "./useScoreSync";
+import {
+  QueuedScore,
+  isNetworkError,
+  listQueued,
+  overlayQueued,
+} from "@/lib/offline/scoreQueue";
 import { MAX_FINAL_GRADE } from "@/lib/constants/gradeAdjustments";
 import { fetchTermPoints } from "@/lib/utils/gradeAdjustments";
 import { FinalGradeView } from "./FinalGradeView";
@@ -265,11 +273,62 @@ export function ClassRecordTable({
   const [encodedBy, setEncodedBy] = useState<string | null>(null);
   const readOnly = readOnlyProp || termViewOnly;
   // `readOnly` (school head oversight) disables every mutating control just like
-  // the previous-year lock does, so reuse the same `locked` gate throughout.
-  const locked =
+  // the previous-year lock does, so reuse the same `editLocked` gate throughout.
+  const editLocked =
     readOnly || (isPreviousYear && !settings.allow_edit_previous_school_year);
 
   const postTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A post that failed for lack of a connection; retried when it returns.
+  const postDeferred = useRef(false);
+
+  // Offline score queue. While offline only scores can be entered: they are
+  // kept on the device and sent when the connection returns. Everything else
+  // (items, weights, form, posting) needs the server, so `locked` — which
+  // gates all of it — includes `offline`, while score cells use `editLocked`.
+  const ownerId = fullUser?.id ?? null;
+  const sync = useScoreSync(ownerId, {
+    onSynced: (entry) => {
+      if (String(record?.id) !== entry.recordId) return;
+      savedScores.current = {
+        ...savedScores.current,
+        [entry.studentId]: {
+          ...(savedScores.current[entry.studentId] || {}),
+          [entry.itemId]: entry.rawScore,
+        },
+      };
+    },
+    onRefused: (entry, message) => {
+      if (String(record?.id) === entry.recordId) {
+        revertScore(entry.studentId, entry.itemId);
+      }
+      toast.error(`A score kept offline was not saved: ${message}`);
+    },
+    onRecordFlushed: (recordId) => {
+      if (record && String(record.id) === recordId) {
+        postDeferred.current = false;
+        schedulePost();
+      } else {
+        postOtherRecord(recordId);
+      }
+    },
+    onReconnect: () => {
+      if (postDeferred.current && record) {
+        postDeferred.current = false;
+        schedulePost();
+      }
+    },
+  });
+  const offline = sync.offline;
+  const locked = editLocked || offline;
+  const queuedHere = record
+    ? sync.queued.filter((q) => q.recordId === String(record.id))
+    : [];
+  const queuedElsewhere = sync.queued.length - queuedHere.length;
+  const pendingCells = new Set(queuedHere.map((q) => `${q.studentId}:${q.itemId}`));
+  const failedHere = record
+    ? sync.failed.filter((f) => f.recordId === String(record.id))
+    : [];
+  const failedElsewhere = sync.failed.length - failedHere.length;
 
   // ----- data loading -------------------------------------------------------
   const validateAssignment = useCallback(async (): Promise<{
@@ -572,7 +631,11 @@ export function ClassRecordTable({
   );
 
   const loadScores = useCallback(
-    async (itemRows: ClassRecordItem[], studentRows: Student[]) => {
+    async (
+      recordId: string,
+      itemRows: ClassRecordItem[],
+      studentRows: Student[]
+    ) => {
       const itemIds = itemRows.map((i) => i.id);
       const map: ScoreMap = {};
       studentRows.forEach((s) => (map[s.id] = {}));
@@ -589,9 +652,19 @@ export function ClassRecordTable({
         });
       }
       savedScores.current = map;
-      setScores(map);
+      // Scores typed offline and not yet sent are shown over the database's
+      // values, so the teacher sees what they entered.
+      let queued: QueuedScore[] = [];
+      if (ownerId) {
+        try {
+          queued = await listQueued(ownerId);
+        } catch {
+          queued = [];
+        }
+      }
+      setScores(overlayQueued(map, queued, recordId));
     },
-    []
+    [ownerId]
   );
 
   /**
@@ -723,7 +796,11 @@ export function ClassRecordTable({
         loadedItems.map((i) => [i.id, Number(i.max_score)])
       );
       setItems(loadedItems);
-      await loadScores((itemRows || []) as ClassRecordItem[], studentRows);
+      await loadScores(
+        String(rec.id),
+        (itemRows || []) as ClassRecordItem[],
+        studentRows
+      );
       await loadPostedGrades();
       if (mounted) setLoading(false);
     };
@@ -748,6 +825,15 @@ export function ClassRecordTable({
       });
       setPosting(false);
       setPostPending(false);
+      if (error && isNetworkError(error)) {
+        // No connection: scores are safe, the post is retried when it returns.
+        postDeferred.current = true;
+        sync.reportNetworkFailure();
+        toast.error(
+          "You are offline. The grades will be posted when the connection returns."
+        );
+        return;
+      }
       if (error) {
         // Reported even when the post was the automatic one. A silent failure
         // left the scores saved and the card printing the previous figures,
@@ -765,8 +851,31 @@ export function ClassRecordTable({
       await loadPostedGrades();
       if (!silent) toast.success(`Posted ${data ?? 0} learner grade(s).`);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [loadPostedGrades]
   );
+
+  /**
+   * Scores queued offline for a class record that is not the one on screen
+   * were just sent: post that record too, as its own page would have, unless
+   * its teacher had unposted it (192).
+   */
+  const postOtherRecord = async (recordId: string) => {
+    const { data } = await supabase
+      .from("sms_class_records")
+      .select("is_posted, unposted_at")
+      .eq("id", recordId)
+      .maybeSingle();
+    if (!data || (!data.is_posted && data.unposted_at)) return;
+    const { error } = await supabase.rpc("post_class_record_grades", {
+      p_class_record_id: Number(recordId),
+    });
+    if (error) {
+      toast.error(
+        "Scores kept offline for another class record were saved, but posting them failed. Open that record and click Post Grades."
+      );
+    }
+  };
 
   /**
    * Take this record's grades back off the report card, SF9 and the student
@@ -1055,7 +1164,7 @@ export function ClassRecordTable({
   };
 
   const persistScore = async (studentId: string, itemId: string) => {
-    if (locked) return;
+    if (editLocked || !record) return;
     const raw = scores[studentId]?.[itemId];
     const value = raw === undefined ? null : raw;
 
@@ -1078,6 +1187,32 @@ export function ClassRecordTable({
       }
     }
 
+    // Unchanged cell (a blur without an edit): nothing to save.
+    const saved = savedScores.current[studentId]?.[itemId] ?? null;
+    const cellQueued = pendingCells.has(`${studentId}:${itemId}`);
+    if (value === saved && !cellQueued) return;
+
+    const keep = (lost: boolean) =>
+      sync.enqueue(
+        {
+          recordId: String(record.id),
+          itemId,
+          studentId,
+          rawScore: value,
+          itemLabel: item?.label || `${item?.component ?? ""} item`,
+        },
+        { lost }
+      );
+
+    // Offline, or older scores still waiting: queue it behind them, so a
+    // late-arriving older value can never overwrite this one.
+    if (offline || sync.queued.length > 0) {
+      if (await keep(offline)) return;
+      toast.error("This browser cannot keep scores offline. The score was not saved.");
+      revertScore(studentId, itemId);
+      return;
+    }
+
     const { error } = await supabase.from("sms_class_record_scores").upsert(
       {
         item_id: Number(itemId),
@@ -1086,6 +1221,12 @@ export function ClassRecordTable({
       },
       { onConflict: "item_id,student_id" }
     );
+    if (error && isNetworkError(error)) {
+      if (await keep(true)) return;
+      toast.error("You are offline and this browser cannot keep scores. The score was not saved.");
+      revertScore(studentId, itemId);
+      return;
+    }
     if (error) {
       // 23514 is the migration 162 trigger, whose message names the item and
       // its HPS — worth showing verbatim rather than the generic failure.
@@ -1525,6 +1666,83 @@ export function ClassRecordTable({
             )}
           </div>
 
+          {!editLocked && offline && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>You are offline.</strong>{" "}
+                {sync.storageOk
+                  ? "Keep encoding scores: they are kept on this device and sent automatically when the connection returns. Adding or editing items, weights, the form and posting are unavailable until then. Do not clear this browser's data before they are sent."
+                  : "This browser cannot keep scores offline (its storage is blocked), so scores typed now will not be saved. Wait for the connection to return."}
+                {sync.queued.length > 0 && (
+                  <>
+                    {" "}
+                    <strong>
+                      {queuedHere.length} score{queuedHere.length === 1 ? "" : "s"}
+                    </strong>{" "}
+                    waiting to be sent
+                    {queuedElsewhere > 0 &&
+                      `, plus ${queuedElsewhere} from another class record`}
+                    .
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+
+          {!offline && sync.queued.length > 0 && (
+            <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              Sending {sync.queued.length} score
+              {sync.queued.length === 1 ? "" : "s"} kept while offline…
+            </div>
+          )}
+
+          {sync.failed.length > 0 && (
+            <div className="space-y-1 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">
+              <p className="font-semibold">
+                {sync.failed.length} score{sync.failed.length === 1 ? "" : "s"} kept
+                offline could not be saved. Re-enter them if they are still needed.
+              </p>
+              {failedHere.map((f) => {
+                const learner = students.find((st) => st.id === f.studentId);
+                return (
+                  <div key={f.key} className="flex items-center gap-2">
+                    <span>
+                      {learner ? learnerName(learner) : "A learner"} · {f.itemLabel} ·{" "}
+                      {f.rawScore ?? "blank"} — {f.message}
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-auto underline"
+                      onClick={() => sync.dismiss(f.key)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                );
+              })}
+              {failedElsewhere > 0 && (
+                <div className="flex items-center gap-2">
+                  <span>
+                    {failedElsewhere} in another class record.
+                  </span>
+                  <button
+                    type="button"
+                    className="ml-auto underline"
+                    onClick={() =>
+                      sync.failed
+                        .filter((f) => !failedHere.includes(f))
+                        .forEach((f) => sync.dismiss(f.key))
+                    }
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {termViewOnly && !readOnlyProp && (
             <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
               You are not scheduled for this subject in this term, so its class
@@ -1539,7 +1757,7 @@ export function ClassRecordTable({
             </p>
           )}
 
-          {locked && !readOnly && (
+          {editLocked && !readOnly && (
             <p className="text-xs text-amber-600">
               Editing previous school-year records is disabled in Settings.
             </p>
@@ -1560,6 +1778,8 @@ export function ClassRecordTable({
           {view === "term" &&
             record &&
             !autoPostPaused &&
+            !offline &&
+            queuedHere.length === 0 &&
             unpostedLearners > 0 && (
             <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -1823,7 +2043,8 @@ export function ClassRecordTable({
                       record={record}
                       blocks={blocks}
                       studentScores={scores[s.id] || {}}
-                      locked={locked || !!carried[s.id]}
+                      locked={editLocked || !!carried[s.id]}
+                      pendingCells={pendingCells}
                       carriedFrom={carried[s.id]}
                       carriedGrade={postedGrades[s.id]}
                       addedPoints={termPoints[s.id] ?? 0}
@@ -1845,7 +2066,8 @@ export function ClassRecordTable({
                       record={record}
                       blocks={blocks}
                       studentScores={scores[s.id] || {}}
-                      locked={locked || !!carried[s.id]}
+                      locked={editLocked || !!carried[s.id]}
+                      pendingCells={pendingCells}
                       carriedFrom={carried[s.id]}
                       carriedGrade={postedGrades[s.id]}
                       addedPoints={termPoints[s.id] ?? 0}
@@ -1869,7 +2091,8 @@ export function ClassRecordTable({
                       record={record}
                       blocks={blocks}
                       studentScores={scores[s.id] || {}}
-                      locked={locked || !!carried[s.id]}
+                      locked={editLocked || !!carried[s.id]}
+                      pendingCells={pendingCells}
                       carriedFrom={carried[s.id]}
                       carriedGrade={postedGrades[s.id]}
                       addedPoints={termPoints[s.id] ?? 0}
@@ -2176,6 +2399,7 @@ function LearnerRow({
   blocks,
   studentScores,
   locked,
+  pendingCells,
   carriedFrom,
   carriedGrade,
   addedPoints,
@@ -2189,6 +2413,8 @@ function LearnerRow({
   blocks: ClassRecordBlock[];
   studentScores: Record<string, number | null>;
   locked: boolean;
+  /** `${studentId}:${itemId}` of scores kept offline, not yet sent. */
+  pendingCells: Set<string>;
   carriedFrom?: string;
   carriedGrade?: number;
   /** Approved additional points on this term (240). */
@@ -2234,6 +2460,7 @@ function LearnerRow({
             studentId={student.id}
             studentScores={studentScores}
             locked={locked}
+            pendingCells={pendingCells}
             rawTotal={colItems.length ? rawTotal : null}
             ps={ps}
             ws={ws}
@@ -2276,6 +2503,7 @@ function FragmentScoreCells({
   studentId,
   studentScores,
   locked,
+  pendingCells,
   rawTotal,
   ps,
   ws,
@@ -2287,6 +2515,7 @@ function FragmentScoreCells({
   studentId: string;
   studentScores: Record<string, number | null>;
   locked: boolean;
+  pendingCells: Set<string>;
   rawTotal: number | null;
   ps: number | null;
   ws: number | null;
@@ -2301,6 +2530,7 @@ function FragmentScoreCells({
         // Flagged while typing; the commit in persistScore is what refuses it.
         const outOfRange =
           v !== null && v !== undefined && (v < 0 || v > Number(it.max_score));
+        const pending = pendingCells.has(`${studentId}:${it.id}`);
         return (
           <td key={it.id} className="border p-0">
             <Input
@@ -2310,10 +2540,16 @@ function FragmentScoreCells({
               title={
                 outOfRange
                   ? `Highest possible score is ${Number(it.max_score)}.`
-                  : undefined
+                  : pending
+                    ? "Kept on this device — not yet sent to the server."
+                    : undefined
               }
               className={`h-8 w-12 rounded-none border-0 text-center px-0 ${
-                outOfRange ? "bg-red-50 text-red-600 font-semibold" : ""
+                outOfRange
+                  ? "bg-red-50 text-red-600 font-semibold"
+                  : pending
+                    ? "bg-amber-50 italic"
+                    : ""
               }`}
               value={v === undefined || v === null ? "" : v}
               disabled={locked}
