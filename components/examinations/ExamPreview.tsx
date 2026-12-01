@@ -221,15 +221,21 @@ export function ExamPreview({
 
       <div className="space-y-4">
         {parts.map((part) => (
-          <div key={part.partNo} className="break-inside-avoid">
-            <p className="font-bold">
-              Part {toRoman(part.partNo)}. {getExamQuestionTypeLabel(part.type)}
-            </p>
-            <p className="mb-2 text-[11px] italic">
-              Directions:{" "}
-              {part.section?.instructions?.trim() ||
-                EXAM_DEFAULT_DIRECTIONS[part.type]}
-            </p>
+          // A part is NOT kept whole: one that did not fit in the rest of a
+          // page was pushed entirely onto the next, leaving a blank gap. Pages
+          // break between questions instead — each question is kept whole
+          // below — and the heading stays with the first question.
+          <div key={part.partNo}>
+            <div className="break-after-avoid">
+              <p className="font-bold">
+                Part {toRoman(part.partNo)}. {getExamQuestionTypeLabel(part.type)}
+              </p>
+              <p className="mb-2 text-[11px] italic">
+                Directions:{" "}
+                {part.section?.instructions?.trim() ||
+                  EXAM_DEFAULT_DIRECTIONS[part.type]}
+              </p>
+            </div>
             <div className="space-y-3">
               {part.questions.map((q) => (
                 <div key={q.item_number} className="break-inside-avoid">
