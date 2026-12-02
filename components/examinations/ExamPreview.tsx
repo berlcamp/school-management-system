@@ -115,13 +115,8 @@ function QuestionBody({ q }: { q: ExamPreviewQuestion }) {
 
       {/* Multiple choice */}
       {q.question_type === "multiple_choice" && (
-        // Column-major: A and B down the left column, C and D down the right.
-        <div
-          className="mt-1 grid grid-flow-col grid-cols-2 gap-x-6 gap-y-0.5"
-          style={{
-            gridTemplateRows: `repeat(${Math.max(1, Math.ceil(q.options.length / 2))}, auto)`,
-          }}
-        >
+        // One choice per line: A, then B, then C, then D.
+        <div className="mt-1 space-y-0.5">
           {q.options.map((o, i) => (
             <div key={i} style={{ breakInside: "avoid" }}>
               <span className="font-medium">{optionLetter(i)}.</span>{" "}

@@ -108,18 +108,16 @@ test("a long part flows onto the next page instead of jumping to it", async ({ p
   expect(font.size).toBe("12px");
   expect(font.directions).toBe("12px");
 
-  // Choices run down the columns: A above B on the left, C above D on the right.
+  // One choice per line: A, B, C, D stacked down one column.
   const box = async (text: string) =>
     (await print.getByText(text).first().boundingBox())!;
   const [a, b, c, d] = await Promise.all(
     ["first choice", "second choice", "third choice", "fourth choice"].map(box),
   );
-  expect(b.x).toBeCloseTo(a.x, 0);
-  expect(b.y).toBeGreaterThan(a.y);
-  expect(c.x).toBeGreaterThan(a.x);
-  expect(c.y).toBeCloseTo(a.y, 0);
-  expect(d.x).toBeCloseTo(c.x, 0);
-  expect(d.y).toBeCloseTo(b.y, 0);
+  for (const [upper, lower] of [[a, b], [b, c], [c, d]]) {
+    expect(lower.x).toBeCloseTo(upper.x, 0);
+    expect(lower.y).toBeGreaterThan(upper.y);
+  }
 });
 
 test("Kindergarten to Grade 2 prints in Century Gothic at 14px", async ({ page }) => {
