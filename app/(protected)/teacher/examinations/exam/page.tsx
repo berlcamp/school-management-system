@@ -140,7 +140,7 @@ export default function Page() {
     const fetchData = async () => {
       setLoading(true);
       // Division-authored + this school's shared + this teacher's own (160) —
-      // and, for the school head, the school admin or a super admin, every exam at the
+      // and, for the school head, assistant head, school admin or a super admin, every exam at the
       // active school (they answer for the school's papers; the super admin walks the scan
       // flow end to end). Opening a sealed paper still needs its code (161/236).
       const keywordFilter = filter.keyword

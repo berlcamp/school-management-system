@@ -47,7 +47,7 @@ export const EXAM_TIER_BADGE_CLASS: Record<ExamTier, string> = {
  * Whether this reader sees every row at their active school, private ones
  * included, rather than the three tiers.
  *
- * The school head and the school admin, because every TOS and exam written at
+ * The school head, the assistant school head and the school admin, because every TOS and exam written at
  * the school is the school's paper and they answer for it — they must be able
  * to find a teacher's private TOS or exam without asking for it to be shared
  * first.
@@ -66,7 +66,7 @@ export const EXAM_TIER_BADGE_CLASS: Record<ExamTier, string> = {
  * sealed with a release code still shows an empty paper until the reader is
  * given the code (161's `can_read_exam_paper`).
  */
-const SEES_EVERY_ROW_TYPES = ["school_head", "admin", "super admin"];
+const SEES_EVERY_ROW_TYPES = ["school_head", "assistant_school_head", "admin", "super admin"];
 
 export function seesEveryRowAtSchool(type: string | null | undefined): boolean {
   return SEES_EVERY_ROW_TYPES.includes(type ?? "");
@@ -84,7 +84,7 @@ export function seesEveryRowAtSchool(type: string | null | undefined): boolean {
  * when the reader has no school, which would otherwise render as
  * `school_id.eq.null` and match nothing useful.
  *
- * `readerType` only matters for the school head, the school admin and the super admin (see
+ * `readerType` only matters for the school head, assistant school head, school admin and super admin (see
  * `seesEveryRowAtSchool`), for whom the school clause drops its `is_school_shared` half and so admits
  * the school's private rows as well. Every other role is unaffected whether
  * the argument is passed or not.

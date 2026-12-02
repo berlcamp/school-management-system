@@ -33,7 +33,13 @@ describe("visibleTierFilter", () => {
     expect(visibleTierFilter("7", "2", "school_head")).toBe(
       "and(school_id.is.null,review_status.eq.approved),school_id.eq.2,and(school_id.not.is.null,created_by.eq.7)",
     );
-    expect(visibleTierFilter("7", "2", "assistant_school_head")).toBe(visibleTierFilter("7", "2"));
+    expect(visibleTierFilter("7", "2", "registrar")).toBe(visibleTierFilter("7", "2"));
+  });
+
+  it("drops the shared half for the assistant school head too", () => {
+    expect(visibleTierFilter("7", "2", "assistant_school_head")).toBe(
+      "and(school_id.is.null,review_status.eq.approved),school_id.eq.2,and(school_id.not.is.null,created_by.eq.7)",
+    );
   });
 
   it("drops the shared half for the school admin too", () => {
