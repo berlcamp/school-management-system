@@ -7,8 +7,9 @@
  *   - teacher mode: division rows are view/print-only with a "From Division"
  *     badge; a school-wide row (160) carries a "School-wide" badge and is
  *     editable by its author and by the school head; the teacher's own private
- *     rows are editable. A super admin additionally sees the active school's
- *     private rows, badged "Another teacher's" and read-only.
+ *     rows are editable. A school head, school admin or super admin additionally
+ *     sees the active school's private rows, badged "Another teacher's" and
+ *     read-only.
  * Rows carry a joined `tos` (subject/grade/period) for display.
  */
 
@@ -159,7 +160,7 @@ export function ExamList({
     isMine(item) ? null : authors[String(item.created_by)] || null;
 
   // The reader's own private rows carry no badge either. A private row that is
-  // NOT theirs only reaches the list at all for a super admin, who is shown
+  // NOT theirs only reaches the list for a school head, school admin or super admin, who is shown
   // whose paper it is rather than left to assume the school shared it.
   const tierBadge = (item: ExamRow): string | null => {
     const tier = examTier(item);

@@ -72,6 +72,16 @@ describe("subjectFamily on names as typed on production", () => {
     ["FIL 6", "filipino"],
     ["English 07", "english"],
     ["READING AND LETERACY", "reading and literacy"],
+    // Variants left unmatched before (production, SY 2026-2027)
+    ["ENGLISH/READING LITERATURE", "english"],
+    ["ENGLISH / JOURNALISM", "english"],
+    ["Science and Technology", "science"],
+    ["Values", "gmrc"],
+    ["Valued Education 9", "gmrc"],
+    ["CMRC", "gmrc"],
+    ["MAPHE", "mapeh"],
+    ["EDUKASYON SA PANGTAHANAN AT PANGKABUHAYAN", "epp"],
+    ["ICT 7", "tle_epp"],
     ["Reading & Literacy", "reading and literacy"],
   ];
   it.each(cases)("%s → %s", (name, family) => {
@@ -85,6 +95,10 @@ describe("subjectFamily on names as typed on production", () => {
     expect(subjectFamily("Filipino sa Piling Larang")).toBe("filipino sa piling larang");
     expect(subjectFamily("Personal Development")).toBe("personal development");
     expect(subjectFamily("Homeroom Guidance")).toBe("homeroom guidance");
+    expect(subjectFamily("English for Academic and Professional Purposes")).toBe(
+      "english for academic and professional purposes",
+    );
+    expect(subjectFamily("Journalism")).toBe("journalism");
   });
 });
 
@@ -129,6 +143,18 @@ describe("examInTeacherLoad", () => {
     expect(examInTeacherLoad(tos("TLE", 7), [ict7])).toBe(true);
     expect(examInTeacherLoad(tos("TLE: ICT", 8), [ict7])).toBe(false);
     expect(examInTeacherLoad(tos("English", 7), [ict7])).toBe(false);
+  });
+  it("an untagged ICT subject fits a TLE exam from Grade 7 and an EPP exam below", () => {
+    expect(examInTeacherLoad(tos("TLE: ICT", 7), [load({ name: "ICT 7", grade_level: 7 })])).toBe(true);
+    expect(examInTeacherLoad(tos("EPP", 5), [load({ name: "ICT", grade_level: 5 })])).toBe(true);
+  });
+  it("an adviser of a section with no schedules sees every exam at that grade and year", () => {
+    const advised = load({ subject_id: "", name: "", grade_level: 4, any_subject: true });
+    expect(examInTeacherLoad(tos("MAPEH", 4), [advised])).toBe(true);
+    expect(examInTeacherLoad(tos("Filipino", 4), [advised])).toBe(true);
+    expect(examInTeacherLoad(tos("Filipino", 5), [advised])).toBe(false);
+    expect(examInTeacherLoad({ ...tos("Filipino", 4), school_year: "2025-2026" }, [advised])).toBe(false);
+    expect(examInTeacherLoad({ ...tos("Filipino", 4), grade_level: null }, [advised])).toBe(false);
   });
   it("matches nothing with no load", () => {
     expect(examInTeacherLoad(tos("English", 5), [])).toBe(false);

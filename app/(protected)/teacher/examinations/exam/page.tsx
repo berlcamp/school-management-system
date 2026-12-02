@@ -29,27 +29,25 @@ import toast from "react-hot-toast";
 const TOS_JOIN =
   "*, tos:tos_id!inner(subject_name, grade_level, exam_type, grading_period, school_year, title)";
 
-/**
- * The subjects a teacher is scheduled for, every school year, with the grade
- * level of the section they meet in.
- */
-async function fetchTeacherLoad(teacherId: number): Promise<TeacherLoadSubject[]> {
-  const { data, error } = await supabase
-    .from("sms_subject_schedules")
-    .select(
-      "subject_id, school_year, section:section_id(grade_level), subject:subject_id(name, grade_level, mapeh_component, tle_component)",
-    )
-    .eq("teacher_id", teacherId);
-  if (error) throw error;
-  const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? v[0] ?? null : v);
-  return (data ?? []).flatMap((row) => {
-    const subject = one(row.subject as never) as {
-      name: string;
-      grade_level: number | null;
-      mapeh_component: string | null;
-      tle_component: string | null;
-    } | null;
-    const section = one(row.section as never) as { grade_level: number | null } | null;
+type ScheduleRow = {
+  subject_id: number | string;
+  school_year: string | number;
+  section: { grade_level: number | null } | { grade_level: number | null }[] | null;
+  subject:
+    | { name: string; grade_level: number | null; mapeh_component: string | null; tle_component: string | null }
+    | { name: string; grade_level: number | null; mapeh_component: string | null; tle_component: string | null }[]
+    | null;
+};
+
+const SCHEDULE_SELECT =
+  "subject_id, school_year, section:section_id(grade_level), subject:subject_id(name, grade_level, mapeh_component, tle_component)";
+
+const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? v[0] ?? null : v);
+
+function toLoad(rows: ScheduleRow[]): TeacherLoadSubject[] {
+  return rows.flatMap((row) => {
+    const subject = one(row.subject);
+    const section = one(row.section);
     if (!subject) return [];
     return [
       {
@@ -62,6 +60,53 @@ async function fetchTeacherLoad(teacherId: number): Promise<TeacherLoadSubject[]
       },
     ];
   });
+}
+
+/**
+ * What a teacher teaches, every school year: the subjects they are scheduled
+ * for, plus every subject scheduled in a section they advise — an adviser
+ * usually teaches the whole class, whoever the schedule names. A section they
+ * advise with no schedules at all counts as every subject at its grade.
+ */
+async function fetchTeacherLoad(teacherId: number): Promise<TeacherLoadSubject[]> {
+  const [own, advised] = await Promise.all([
+    supabase.from("sms_subject_schedules").select(SCHEDULE_SELECT).eq("teacher_id", teacherId),
+    supabase
+      .from("sms_sections")
+      .select("id, grade_level, school_year")
+      .eq("section_adviser_id", teacherId),
+  ]);
+  if (own.error) throw own.error;
+  if (advised.error) throw advised.error;
+
+  const load = toLoad((own.data ?? []) as unknown as ScheduleRow[]);
+  const sections = (advised.data ?? []) as {
+    id: number;
+    grade_level: number | string | null;
+    school_year: string | null;
+  }[];
+  if (sections.length === 0) return load;
+
+  const inSections = await supabase
+    .from("sms_subject_schedules")
+    .select(`section_id, ${SCHEDULE_SELECT}`)
+    .in("section_id", sections.map((s) => s.id));
+  if (inSections.error) throw inSections.error;
+  const rows = (inSections.data ?? []) as unknown as (ScheduleRow & { section_id: number })[];
+  load.push(...toLoad(rows));
+
+  const scheduled = new Set(rows.map((r) => Number(r.section_id)));
+  for (const s of sections) {
+    if (scheduled.has(Number(s.id)) || s.grade_level == null || !s.school_year) continue;
+    load.push({
+      subject_id: "",
+      name: "",
+      grade_level: Number(s.grade_level),
+      school_year: String(s.school_year),
+      any_subject: true,
+    });
+  }
+  return load;
 }
 
 export default function Page() {
@@ -95,8 +140,9 @@ export default function Page() {
     const fetchData = async () => {
       setLoading(true);
       // Division-authored + this school's shared + this teacher's own (160) —
-      // and, for the school head or a super admin, every exam at the active school (the
-      // head answers for the school's papers; the super admin walks the scan flow end to end).
+      // and, for the school head, the school admin or a super admin, every exam at the
+      // active school (they answer for the school's papers; the super admin walks the scan
+      // flow end to end). Opening a sealed paper still needs its code (161/236).
       const keywordFilter = filter.keyword
         ? `title.ilike.%${escapeIlikePattern(filter.keyword)}%,version_label.ilike.%${escapeIlikePattern(filter.keyword)}%`
         : null;
@@ -115,7 +161,8 @@ export default function Page() {
       }
 
       // A teacher sees their own exams and those for the subjects and grade
-      // levels they are scheduled to teach (lib/utils/examSubjectScope.ts).
+      // levels they teach — scheduled, or in a section they advise
+      // (lib/utils/examSubjectScope.ts).
       // The matching ids are found first so the page and its count stay right.
       if (isTeacherRole(userType)) {
         try {
@@ -221,7 +268,7 @@ export default function Page() {
               filter.school_year
                 ? "Try adjusting your search criteria"
                 : isTeacherRole(userType)
-                  ? "Create an exam from a TOS. Exams shared by your school or the division appear here for the subjects and grade levels you are scheduled to teach."
+                  ? "Create an exam from a TOS. Exams shared by your school or the division appear here for the subjects and grade levels you teach or advise."
                   : "Create an exam from a TOS, or ones shared by the division will appear here"}
             </p>
           </div>

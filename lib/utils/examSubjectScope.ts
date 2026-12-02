@@ -1,7 +1,9 @@
 /**
  * Which exams a teacher sees on the Exam Creator page: their own, plus any
- * whose TOS is for a subject and grade level they are scheduled to teach in
- * that school year.
+ * whose TOS is for a subject and grade level they teach in that school year —
+ * a subject they are scheduled for, or any subject scheduled in a section they
+ * advise (an adviser usually teaches the whole class; see `any_subject` for a
+ * section with no schedules yet).
  *
  * A display rule, not access control: RLS (160/194/236) still decides what a
  * teacher may open, and a direct link to an exam keeps working.
@@ -20,6 +22,12 @@ export interface TeacherLoadSubject {
   school_year: string;
   mapeh_component?: string | null;
   tle_component?: string | null;
+  /**
+   * The teacher advises a section of this grade that has no schedules at all,
+   * so its subjects are unknown: every exam at this grade and school year
+   * counts as theirs. `subject_id` and `name` are then unused.
+   */
+  any_subject?: boolean;
 }
 
 export interface ExamTosScope {
@@ -39,21 +47,22 @@ export interface ExamTosScope {
  *
  * The ARAL programme ("ARAL Math", "ARAL Reading") must not read as the
  * subject, which is why Mathematics, English, Filipino and Science are
- * matched on the whole name, not on a word inside it.
+ * matched on the whole name, not on a word inside it. A bare "ICT" is EPP in
+ * Grades 4-6 and TLE from Grade 7, so it fits either; the grade check decides.
  */
 const FAMILY_RULES: [string, RegExp][] = [
-  ["gmrc", /\bgmrc\b|good (manners|moral)|\bval(ues)? ?ed(ucation)?\b|\besp\b|edukasyon sa pagpapakatao/],
-  ["tle_epp", /(\btle\b|livelihood education).*\bepp\b|\bepp\b.*(\btle\b|livelihood education)/],
-  ["epp", /\bepp\b|edukasyong? (sa )?(pantahanan|pantahan)/],
+  ["gmrc", /\bgmrc\b|\bcmrc\b|good (manners|moral)|\bval(ues|ued)? ?ed(ucation)?\b|^values?$|\besp\b|edukasyon sa pagpapakatao/],
+  ["tle_epp", /(\btle\b|livelihood education).*\bepp\b|\bepp\b.*(\btle\b|livelihood education)|^ict$/],
+  ["epp", /\bepp\b|edukasyong? (sa )?(pang?tahanan|pantahan)/],
   ["tle", /\btle\b|(technology|technical|technolgy)( and| ang| &)? livelihood/],
-  ["mapeh", /\bmapeh\b|\bmusic\b|physical education|\bp\.? ?e\b|\bhealth\b|^arts?$/],
+  ["mapeh", /\bmapeh\b|\bmaphe\b|\bmusic\b|physical education|\bp\.? ?e\b|\bhealth\b|^arts?$/],
   ["araling panlipunan", /araling? panlipunan|^aral\W*pan$|^ap$/],
   ["makabansa", /\bmakabansa\b/],
   ["reading and literacy", /^reading (and |& )?l[ie]teracy$|^reading literacy$/],
   ["mathematics", /^math(ematics)?$/],
-  ["english", /^english$/],
+  ["english", /^english(\s*[\/&]\s*(reading\s*)?(literature|journalism))?$/],
   ["filipino", /^fil(ipino)?$/],
-  ["science", /^science$/],
+  ["science", /^science( and technology)?$/],
 ];
 
 /**
@@ -104,6 +113,10 @@ export function examInTeacherLoad(tos: ExamTosScope, load: TeacherLoadSubject[])
   if (!tos) return false;
   return load.some((s) => {
     if (tos.school_year && s.school_year !== tos.school_year) return false;
+    if (s.any_subject) {
+      return tos.grade_level != null && s.grade_level != null &&
+        Number(tos.grade_level) === Number(s.grade_level);
+    }
     if (tos.subject_id != null && String(tos.subject_id) === s.subject_id) return true;
     if (tos.grade_level == null || s.grade_level == null) return false;
     if (Number(tos.grade_level) !== Number(s.grade_level)) return false;
