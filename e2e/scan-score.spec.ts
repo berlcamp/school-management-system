@@ -594,3 +594,60 @@ test("a hand-encoded result opens with the key's letter on the items it got righ
     .find((w) => w.method === "PATCH")?.body as { correct_items: number[] };
   expect(body.correct_items).toEqual([1, 2, 3, 4, 5, 6, 8, 9, 10]);
 });
+
+test("the correction grid runs down columns of 25, as the answer sheet does", async ({
+  page,
+}) => {
+  const letters = ["A", "B", "C", "D"];
+  const fiftyKeyRows = Array.from({ length: 50 }, (_, i) => ({
+    id: 8100 + i,
+    exam_id: EXAM_ID,
+    item_number: i + 1,
+    correct_answer: letters[i % 4],
+    choice_count: 4,
+    points: 1,
+  }));
+  await installSupabaseMock(page, {
+    ...seedRows,
+    sms_exam_answer_keys: fiftyKeyRows,
+    sms_exam_results: [{ ...savedResult, total_items: 50 }],
+    sms_exam_result_students: [
+      {
+        id: 6001,
+        result_id: 5001,
+        student_id: LEARNERS[1].id,
+        correct_items: [],
+        answers: fiftyKeyRows.map((r) => r.correct_answer),
+        scan_source: "scan",
+      },
+    ],
+  }, EXAM_PAPER_OPEN);
+
+  await page.goto(WORKSPACE);
+  await expect(page.getByRole("tab", { name: /All 50 items keyed/ })).toBeVisible();
+  await page.getByRole("tab", { name: "Results" }).click();
+  await page.getByRole("combobox", { name: "Section" }).click();
+  await page.getByRole("option", { name: "Rizal" }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: learnerFullName(1) })
+    .first()
+    .getByRole("button", { name: "Correct" })
+    .click();
+
+  const dialog = page.getByRole("dialog");
+  const box = async (item: number) =>
+    (await dialog.getByRole("button", { name: new RegExp(`item ${item} A$`) }).boundingBox())!;
+  const [one, two, twentyFive, twentySix] = await Promise.all([
+    box(1),
+    box(2),
+    box(25),
+    box(26),
+  ]);
+  // 2 sits directly under 1; 26 starts a new column beside 1.
+  expect(two.x).toBe(one.x);
+  expect(two.y).toBeGreaterThan(one.y);
+  expect(twentyFive.x).toBe(one.x);
+  expect(twentySix.x).toBeGreaterThan(one.x);
+  expect(twentySix.y).toBe(one.y);
+});
