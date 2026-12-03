@@ -23,6 +23,7 @@
  * school that shares it.
  */
 
+import { rescoreSavedResults } from "@/lib/utils/examRescore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -72,7 +73,10 @@ interface AnswerKeyEditorProps {
 /** Identity of a key for the unsaved-changes check. Order is significant. */
 const fingerprint = (key: AnswerKeyItem[]) =>
   key
-    .map((i) => `${i.itemNumber}:${i.correctAnswer ?? ""}:${i.choiceCount}:${i.points}`)
+    .map(
+      (i) =>
+        `${i.itemNumber}:${i.correctAnswer ?? ""}:${i.choiceCount}:${i.points}`,
+    )
     .join("|");
 
 export function AnswerKeyEditor({
@@ -140,7 +144,10 @@ export function AnswerKeyEditor({
 
   /** Click — clicking the letter already set clears it. */
   const toggleAnswer = (index: number, letter: string) =>
-    setAnswerAt(index, answerKey[index].correctAnswer === letter ? null : letter);
+    setAnswerAt(
+      index,
+      answerKey[index].correctAnswer === letter ? null : letter,
+    );
 
   const focusItem = (index: number) => {
     const target = bubbleRefs.current[index];
@@ -297,9 +304,26 @@ export function AnswerKeyEditor({
     setSaving(true);
     try {
       await persistAnswerKey(examId, answerKey);
-      onSaved(answerKey);
       setSavedPrint(fingerprint(answerKey));
-      toast.success("Answer key saved.");
+      // Results already saved keep their raw answers; bring their stored
+      // scores and class MPS in line with the key just saved.
+      try {
+        const rescored = await rescoreSavedResults(examId, answerKey);
+        toast.success(
+          rescored.learners > 0
+            ? `Answer key saved. Re-scored ${rescored.learners} saved learner result${rescored.learners === 1 ? "" : "s"} in ${rescored.sections} section${rescored.sections === 1 ? "" : "s"}.`
+            : "Answer key saved.",
+        );
+      } catch (rescoreError) {
+        toast.error(
+          `Answer key saved, but saved results could not be re-scored: ${
+            rescoreError instanceof Error
+              ? rescoreError.message
+              : String(rescoreError)
+          }`,
+        );
+      }
+      onSaved(answerKey);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -451,10 +475,10 @@ export function AnswerKeyEditor({
 
       {!canEdit && (
         <ExamNotice tone="info" title="This key is read-only here">
-          Only the exam&apos;s author can change its key. A Division exam is keyed
-          by its author before QA review, and the key is frozen once the exam
-          is submitted and approved. You can still print answer sheets and scan
-          them.
+          Only the exam&apos;s author can change its key. A Division exam is
+          keyed by its author before QA review, and the key is frozen once the
+          exam is submitted and approved. You can still print answer sheets and
+          scan them.
         </ExamNotice>
       )}
 

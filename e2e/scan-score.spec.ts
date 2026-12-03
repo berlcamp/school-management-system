@@ -651,3 +651,98 @@ test("the correction grid runs down columns of 25, as the answer sheet does", as
   expect(twentySix.x).toBeGreaterThan(one.x);
   expect(twentySix.y).toBe(one.y);
 });
+
+const UNKEYED_KEY_ROWS = TEN_ITEM_KEY_ROWS.map((row) => ({
+  ...row,
+  correct_answer: null,
+}));
+
+test("scanning stays closed until at least one answer is keyed", async ({
+  page,
+}) => {
+  await installSupabaseMock(
+    page,
+    { ...seedRows, sms_exam_answer_keys: UNKEYED_KEY_ROWS },
+    EXAM_PAPER_OPEN,
+  );
+  await page.goto(WORKSPACE);
+  await expect(page.getByRole("tab", { name: /10 items, none keyed/ })).toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: /Scan & Score.*Needs the answer key/ }),
+  ).toBeVisible();
+
+  await page.getByRole("tab", { name: /Scan & Score/ }).click();
+  await page.getByRole("combobox", { name: "Section" }).click();
+  await page.getByRole("option", { name: "Rizal" }).click();
+
+  await expect(page.getByText("Key the correct answers before scanning")).toBeVisible();
+  await expect(page.getByLabel("Scanned sheets")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Take photo/ })).toHaveCount(0);
+
+  // Sheets can still be printed: the layout needs only the item count.
+  await expect(
+    page.getByRole("tab", { name: /Answer Sheets.*ready to print/ }),
+  ).toBeVisible();
+});
+
+test("saving the key re-scores results saved before it was keyed", async ({
+  page,
+}) => {
+  const mock = await installSupabaseMock(
+    page,
+    {
+      ...seedRows,
+      sms_exam_answer_keys: UNKEYED_KEY_ROWS,
+      sms_exam_results: [{ ...savedResult, mps: 0 }],
+      sms_exam_result_students: [
+        {
+          id: 6001,
+          result_id: 5001,
+          student_id: LEARNERS[1].id,
+          correct_items: [],
+          answers: ANSWERS_WITH_TWO_WRONG,
+          scan_source: "scan",
+        },
+        {
+          id: 6002,
+          result_id: 5001,
+          student_id: LEARNERS[2].id,
+          correct_items: [1, 2, 3],
+          answers: [],
+          scan_source: "manual",
+        },
+      ],
+    },
+    EXAM_PAPER_OPEN,
+  );
+  await page.goto(WORKSPACE);
+  await expect(page.getByRole("tab", { name: /10 items, none keyed/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Paste key" }).click();
+  await page.getByLabel(/Paste the key/).fill("ACBDABDCAB");
+  await page.getByRole("button", { name: "Read answers" }).click();
+  await page.getByRole("button", { name: "Save answer key" }).click();
+  await expect(
+    page.getByText("Answer key saved. Re-scored 1 saved learner result in 1 section."),
+  ).toBeVisible();
+
+  const upsert = mock
+    .writesTo("sms_exam_result_students")
+    .find((w) => w.method === "POST");
+  const rows = upsert?.body as { student_id: number; correct_items: number[] }[];
+  // Only the scanned learner; the hand-encoded one is left as entered.
+  expect(rows).toEqual([
+    {
+      result_id: 5001,
+      student_id: LEARNERS[1].id,
+      correct_items: [1, 2, 4, 5, 6, 8, 9, 10],
+    },
+  ]);
+
+  const mpsPatch = mock
+    .writesTo("sms_exam_results")
+    .find((w) => w.method === "PATCH");
+  expect(mpsPatch?.url).toContain("id=eq.5001");
+  // (8 + 3) / 2 = 5.5 of 10 = 55%
+  expect(mpsPatch?.body).toEqual({ mps: 55, total_items: 10 });
+});

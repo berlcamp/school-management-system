@@ -214,6 +214,12 @@ export function ScanScorePanel({
     void refreshSavedIds();
   }, [refreshSavedIds]);
 
+  /**
+   * Items with a correct letter. With none, every learner would be saved at
+   * 0 and the class MPS at 0, so scanning waits for the key.
+   */
+  const keyedCount = answerKey.filter((i) => i.correctAnswer).length;
+
   /** One layout per sheet size this exam fits; each image is tried against all. */
   const layout = useMemo((): SheetLayout[] | null => {
     if (answerKey.length === 0) return null;
@@ -266,6 +272,10 @@ export function ScanScorePanel({
     if (!files || files.length === 0) return;
     if (!layout) {
       toast.error("Set the answer key before scanning — it defines the sheet.");
+      return;
+    }
+    if (keyedCount === 0) {
+      toast.error("Key the correct answers before scanning.");
       return;
     }
 
@@ -508,6 +518,10 @@ export function ScanScorePanel({
     const file = files?.[0];
     if (cameraInputRef.current) cameraInputRef.current.value = "";
     if (!file || !layout) return;
+    if (keyedCount === 0) {
+      toast.error("Key the correct answers before scanning.");
+      return;
+    }
     releaseCamera();
     setCameraFailure(null);
     setLastSaved(null);
@@ -617,6 +631,25 @@ export function ScanScorePanel({
       >
         The key defines how many items the sheet has and how many circles each
         item was printed with, which is exactly what the scanner reads back.
+      </ExamNotice>
+    );
+  }
+
+  if (keyedCount === 0) {
+    return (
+      <ExamNotice
+        tone="warn"
+        title="Key the correct answers before scanning"
+        action={
+          <Button size="sm" variant="outline" onClick={() => onGoToStep("key")}>
+            Go to the answer key
+          </Button>
+        }
+      >
+        This exam has {answerKey.length} item{answerKey.length === 1 ? "" : "s"}{" "}
+        but no correct answer set for any of them, so every sheet would be
+        scored 0. Answer sheets can still be printed; scanning opens once at
+        least one answer is keyed.
       </ExamNotice>
     );
   }

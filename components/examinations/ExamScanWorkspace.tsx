@@ -402,7 +402,7 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
                 };
 
     const scanStep: { tone: StepTone; status: string } =
-      answerKey.length === 0
+      answerKey.length === 0 || keyed === 0
         ? { tone: "waiting", status: "Needs the answer key" }
         : !sectionId
           ? { tone: "waiting", status: "Choose a section" }
@@ -649,7 +649,11 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
                   answerKey={answerKey}
                   canEdit={canEditKey}
                   onChange={setAnswerKey}
-                  onSaved={setAnswerKey}
+                  onSaved={(saved) => {
+                    setAnswerKey(saved);
+                    // Saving the key re-scores stored results; refetch them.
+                    setResultsToken((n) => n + 1);
+                  }}
                   onContinue={() => setStep("sheets")}
                 />
               </TabsContent>
