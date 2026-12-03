@@ -2,6 +2,7 @@
 
 import { ExamViewModal } from "@/components/examinations/ExamViewModal";
 import { ExamBankSourceTable } from "@/components/examinations/review/ExamBankSourceTable";
+import { QaAnswerKeySection } from "@/components/examinations/review/QaAnswerKeySection";
 import { ReviewDecisionPanel } from "@/components/examinations/review/ReviewDecisionPanel";
 import { ReviewHistory } from "@/components/examinations/review/ReviewHistory";
 import { ReviewStatusBadge } from "@/components/examinations/review/ReviewStatusBadge";
@@ -60,6 +61,14 @@ export default function Page({ params }: { params: Promise<{ id: string }> }) {
           <section className="space-y-3">
             <h2 className="font-semibold">Items</h2>
             <ExamBankSourceTable examId={exam.id} />
+          </section>
+          <section className="space-y-3">
+            <h2 className="font-semibold">Answer key</h2>
+            <QaAnswerKeySection
+              examId={String(exam.id)}
+              reviewStatus={exam.review_status ?? null}
+              onSaved={() => setRefreshKey((k) => k + 1)}
+            />
           </section>
           <section className="space-y-3">
             <h2 className="font-semibold">Decision</h2>

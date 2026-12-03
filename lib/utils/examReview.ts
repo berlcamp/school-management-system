@@ -60,17 +60,57 @@ export interface ExamKeyReader {
 export function examKeyPermissions(
   row: TieredRow & ReviewRow,
   reader: ExamKeyReader,
-): { canEditKey: boolean; canHoldCode: boolean } {
+): { canEditKey: boolean; canHoldCode: boolean; canCorrectKey: boolean } {
   if (examTier(row) === "division") {
     return {
       canEditKey: canEditReviewRow(row, reader),
       canHoldCode:
         row.review_status === "approved" &&
         DIVISION_CODE_HOLDER_TYPES.includes(reader.type ?? ""),
+      canCorrectKey: canCorrectApprovedKey(row, reader.type),
     };
   }
   const manages = canManageTieredRow(row, reader);
-  return { canEditKey: manages, canHoldCode: manages };
+  return { canEditKey: manages, canHoldCode: manages, canCorrectKey: false };
+}
+
+/** Active types `is_exam_qa()` admits (194). */
+export const EXAM_QA_TYPES: readonly string[] = ["qa", "super admin"];
+
+/**
+ * QA may set the letters of an APPROVED division exam's key — never its item
+ * count, choices or points (migration 243, `exam_correct_answer_key`).
+ */
+export function canCorrectApprovedKey(
+  row: TieredRow & ReviewRow,
+  type: string | null | undefined,
+): boolean {
+  return (
+    examTier(row) === "division" &&
+    row.review_status === "approved" &&
+    EXAM_QA_TYPES.includes(type ?? "")
+  );
+}
+
+/**
+ * Store QA's letters for an approved division exam (243). Only items whose
+ * letter changed need be sent; returns how many the server changed.
+ */
+export async function correctApprovedAnswerKey(
+  examId: string | number,
+  items: { itemNumber: number; correctAnswer: string }[],
+  reason: string,
+): Promise<number> {
+  const { data, error } = await supabase.rpc("exam_correct_answer_key", {
+    p_exam_id: Number(examId),
+    p_items: items.map((i) => ({
+      item_number: i.itemNumber,
+      correct_answer: i.correctAnswer,
+    })),
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+  return Number(data) || 0;
 }
 
 export function availableAuthorActions(

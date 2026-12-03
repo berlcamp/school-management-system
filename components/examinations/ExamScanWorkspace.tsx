@@ -179,7 +179,7 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
   // the division office and QA once approved (`can_manage_exam`). School-side
   // both stay with the author plus — for a school-wide exam (160) — the head.
   const { isAuthorized: isAuthorizedAuthor } = useDivisionAuthorStatus();
-  const { canEditKey, canHoldCode } =
+  const { canEditKey, canHoldCode, canCorrectKey } =
     exam != null
       ? examKeyPermissions(
           {
@@ -190,7 +190,9 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
           },
           { userId, schoolId, type: user?.type ?? null, isAuthorizedAuthor },
         )
-      : { canEditKey: false, canHoldCode: false };
+      : { canEditKey: false, canHoldCode: false, canCorrectKey: false };
+  // QA keys / corrects the letters of an approved division exam (243).
+  const keyLettersOnly = !canEditKey && canCorrectKey;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -602,7 +604,8 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
             <AnswerKeyEditor
               examId={examId}
               answerKey={answerKey}
-              canEdit={canEditKey}
+              canEdit={canEditKey || canCorrectKey}
+              lettersOnly={keyLettersOnly}
               onChange={setAnswerKey}
               onSaved={setAnswerKey}
             />
@@ -647,7 +650,8 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
                 <AnswerKeyEditor
                   examId={examId}
                   answerKey={answerKey}
-                  canEdit={canEditKey}
+                  canEdit={canEditKey || canCorrectKey}
+              lettersOnly={keyLettersOnly}
                   onChange={setAnswerKey}
                   onSaved={(saved) => {
                     setAnswerKey(saved);

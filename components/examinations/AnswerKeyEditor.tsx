@@ -21,9 +21,15 @@
  * Read-only for a teacher looking at a division-authored exam: the exam is not
  * theirs to change, and a locally-diverging key would silently mis-score every
  * school that shares it.
+ *
+ * `lettersOnly` is QA keying or correcting an APPROVED division exam (243):
+ * letters can be set or changed, never cleared, and the item count, choices
+ * and points stay as printed. Each save needs a reason, is recorded in the
+ * exam's review history, and re-scores every school's saved results.
  */
 
 import { rescoreSavedResults } from "@/lib/utils/examRescore";
+import { correctApprovedAnswerKey } from "@/lib/utils/examReview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -64,6 +70,8 @@ interface AnswerKeyEditorProps {
   examId: string;
   answerKey: AnswerKeyItem[];
   canEdit: boolean;
+  /** QA on an approved division exam: letters only, with a reason (243). */
+  lettersOnly?: boolean;
   onChange: (key: AnswerKeyItem[]) => void;
   onSaved: (key: AnswerKeyItem[]) => void;
   /** Offered once the key is saved — the next step in the workspace. */
@@ -83,6 +91,7 @@ export function AnswerKeyEditor({
   examId,
   answerKey,
   canEdit,
+  lettersOnly = false,
   onChange,
   onSaved,
   onContinue,
@@ -98,7 +107,9 @@ export function AnswerKeyEditor({
   const [bulkChoices, setBulkChoices] = useState(String(DEFAULT_CHOICE_COUNT));
   // What is on the server. Compared rather than tracked with a dirty flag so
   // that undoing a change by hand correctly reads as saved again.
-  const [savedPrint, setSavedPrint] = useState(() => fingerprint(answerKey));
+  const [savedKey, setSavedKey] = useState(answerKey);
+  const savedPrint = useMemo(() => fingerprint(savedKey), [savedKey]);
+  const [reason, setReason] = useState("");
   const bubbleRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const keyed = useMemo(
@@ -135,11 +146,13 @@ export function AnswerKeyEditor({
   /** Direct set — used by the keyboard, where toggling would be a surprise. */
   const setAnswerAt = useCallback(
     (index: number, letter: string | null) => {
+      // An approved exam's key only gains answers (243).
+      if (lettersOnly && letter === null) return;
       const next = [...answerKey];
       next[index] = { ...next[index], correctAnswer: letter };
       onChange(next);
     },
-    [answerKey, onChange],
+    [answerKey, onChange, lettersOnly],
   );
 
   /** Click — clicking the letter already set clears it. */
@@ -171,6 +184,7 @@ export function AnswerKeyEditor({
 
     if (key === "Backspace" || key === "Delete") {
       event.preventDefault();
+      if (lettersOnly) return;
       setAnswerAt(index, null);
       return;
     }
@@ -295,6 +309,59 @@ export function AnswerKeyEditor({
     }
   };
 
+  /** QA: send the changed letters with the reason, then re-score (243). */
+  const handleCorrect = async () => {
+    if (saving) return;
+    const before = new Map(
+      savedKey.map((item) => [item.itemNumber, item.correctAnswer]),
+    );
+    const changes = answerKey
+      .filter(
+        (item): item is AnswerKeyItem & { correctAnswer: string } =>
+          !!item.correctAnswer &&
+          item.correctAnswer !== before.get(item.itemNumber),
+      )
+      .map((item) => ({
+        itemNumber: item.itemNumber,
+        correctAnswer: item.correctAnswer,
+      }));
+    if (changes.length === 0) {
+      toast.error("No letter has changed.");
+      return;
+    }
+    if (!reason.trim()) {
+      toast.error("Give a reason for changing the approved key.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await correctApprovedAnswerKey(examId, changes, reason.trim());
+      setSavedKey(answerKey);
+      setReason("");
+      try {
+        const rescored = await rescoreSavedResults(examId, answerKey);
+        toast.success(
+          rescored.learners > 0
+            ? `Answer key corrected (${changes.length} item${changes.length === 1 ? "" : "s"}). Re-scored ${rescored.learners} saved learner result${rescored.learners === 1 ? "" : "s"} in ${rescored.sections} section${rescored.sections === 1 ? "" : "s"}.`
+            : `Answer key corrected (${changes.length} item${changes.length === 1 ? "" : "s"}).`,
+        );
+      } catch (rescoreError) {
+        toast.error(
+          `Answer key corrected, but saved results could not be re-scored: ${
+            rescoreError instanceof Error
+              ? rescoreError.message
+              : String(rescoreError)
+          }`,
+        );
+      }
+      onSaved(answerKey);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async () => {
     if (saving) return;
     if (answerKey.length === 0) {
@@ -304,7 +371,7 @@ export function AnswerKeyEditor({
     setSaving(true);
     try {
       await persistAnswerKey(examId, answerKey);
-      setSavedPrint(fingerprint(answerKey));
+      setSavedKey(answerKey);
       // Results already saved keep their raw answers; bring their stored
       // scores and class MPS in line with the key just saved.
       try {
@@ -333,7 +400,57 @@ export function AnswerKeyEditor({
 
   return (
     <div className="space-y-4">
-      {canEdit && (
+      {canEdit && lettersOnly && (
+        <div className="space-y-3 rounded-lg border bg-card p-3.5">
+          <ExamNotice tone="info" title="Correcting an approved exam's key">
+            As QA you can set or change the letter of any item. The number of
+            items, the choices and the points stay as printed. Saving records
+            your reason in the exam&apos;s review history and re-scores every
+            school&apos;s saved results.
+          </ExamNotice>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-64 flex-1 space-y-1.5">
+              <Label htmlFor="key-correct-reason" className="text-xs font-medium">
+                Reason for the change (required)
+              </Label>
+              <Input
+                id="key-correct-reason"
+                className="h-9"
+                value={reason}
+                placeholder="e.g. Key was never entered; item 12 is C, not B"
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </div>
+            {dirty && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-9"
+                disabled={saving}
+                onClick={() => onChange(savedKey)}
+              >
+                Discard changes
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="green"
+              className="h-9"
+              disabled={saving || !dirty}
+              onClick={handleCorrect}
+            >
+              {saving ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-1.5 h-4 w-4" />
+              )}
+              Save corrected key
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {canEdit && !lettersOnly && (
         <div className="rounded-lg border bg-card">
           <div className="flex flex-wrap items-end gap-x-4 gap-y-3 p-3.5">
             <div className="space-y-1.5">
@@ -486,7 +603,7 @@ export function AnswerKeyEditor({
         <div className="app__empty_state">
           <p className="app__empty_state_title">No answer key yet</p>
           <p className="app__empty_state_description">
-            {canEdit
+            {canEdit && !lettersOnly
               ? "Set the number of items above, then type or paste the answers."
               : "The exam's author has not set its key yet."}
           </p>
@@ -633,7 +750,7 @@ export function AnswerKeyEditor({
                   <>
                     <Select
                       value={String(item.choiceCount)}
-                      disabled={!canEdit}
+                      disabled={!canEdit || lettersOnly}
                       onValueChange={(v) => setChoiceCount(index, Number(v))}
                     >
                       <SelectTrigger
@@ -658,7 +775,7 @@ export function AnswerKeyEditor({
                       className="h-7 w-14 text-xs"
                       aria-label={`Item ${item.itemNumber} points`}
                       value={item.points}
-                      disabled={!canEdit}
+                      disabled={!canEdit || lettersOnly}
                       onChange={(e) =>
                         setPoints(index, Number(e.target.value) || 0)
                       }
@@ -666,7 +783,7 @@ export function AnswerKeyEditor({
                   </>
                 )}
 
-                {canEdit && (
+                {canEdit && !lettersOnly && (
                   <button
                     type="button"
                     tabIndex={-1}

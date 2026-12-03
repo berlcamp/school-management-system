@@ -88,10 +88,24 @@ describe("examKeyPermissions", () => {
 
   it("keeps 160's rule for school-level exams", () => {
     const priv = { school_id: 3, is_school_shared: false, created_by: "7", review_status: null };
-    expect(examKeyPermissions(priv, author)).toEqual({ canEditKey: true, canHoldCode: true });
-    expect(examKeyPermissions(priv, { ...author, userId: 8 })).toEqual({ canEditKey: false, canHoldCode: false });
+    expect(examKeyPermissions(priv, author)).toEqual({ canEditKey: true, canHoldCode: true, canCorrectKey: false });
+    expect(examKeyPermissions(priv, { ...author, userId: 8 })).toEqual({ canEditKey: false, canHoldCode: false, canCorrectKey: false });
     const shared = { ...priv, is_school_shared: true };
     const head = { userId: 9, schoolId: 3, type: "school_head", isAuthorizedAuthor: false };
-    expect(examKeyPermissions(shared, head)).toEqual({ canEditKey: true, canHoldCode: true });
+    expect(examKeyPermissions(shared, head)).toEqual({ canEditKey: true, canHoldCode: true, canCorrectKey: false });
+  });
+
+  it("lets QA and super admin correct the letters of an APPROVED division exam only (243)", () => {
+    for (const type of ["qa", "super admin"]) {
+      const reader = { userId: 1, schoolId: null, type, isAuthorizedAuthor: false };
+      expect(examKeyPermissions(division("approved"), reader).canCorrectKey).toBe(true);
+      for (const s of ["draft", "submitted", "under_review", "rejected"] as const) {
+        expect(examKeyPermissions(division(s), reader).canCorrectKey).toBe(false);
+      }
+    }
+    for (const type of ["division_admin", "division_type", "teacher", "school_head"]) {
+      const reader = { userId: 1, schoolId: 3, type, isAuthorizedAuthor: true };
+      expect(examKeyPermissions(division("approved"), reader).canCorrectKey).toBe(false);
+    }
   });
 });

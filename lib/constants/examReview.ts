@@ -26,7 +26,8 @@ export type ReviewAction =
   | "approve"
   | "reject"
   | "reopen"
-  | "set_level";
+  | "set_level"
+  | "correct_key";
 
 /** An author may edit only while the item is a draft or has been returned. */
 export const EDITABLE_REVIEW_STATUSES: readonly ReviewStatus[] = ["draft", "rejected"];
@@ -49,6 +50,7 @@ export const REVIEW_ACTION_LABEL: Record<ReviewAction, string> = {
   reject: "Returned",
   reopen: "Reopened for correction",
   set_level: "Cognitive level corrected",
+  correct_key: "Answer key corrected",
 };
 
 export const QA_UNAUTHORIZED_MESSAGE =
