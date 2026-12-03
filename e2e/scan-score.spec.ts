@@ -472,3 +472,125 @@ test("answer sheets print as ¼ strips when that size is picked", async ({
   await page.getByRole("button", { name: "Download answer sheets (PDF)" }).click();
   expect((await download).suggestedFilename()).toMatch(/-quarter\.pdf$/);
 });
+
+const savedResult = {
+  id: 5001,
+  exam_id: EXAM_ID,
+  section_id: SECTION_ROWS[0].section_id,
+  school_year: OWNED_EXAM.tos.school_year,
+  mps: 80,
+  total_items: 10,
+};
+
+async function openResultsTab(page: import("@playwright/test").Page) {
+  await page.goto(WORKSPACE);
+  await expect(page.getByRole("tab", { name: /All 10 items keyed/ })).toBeVisible();
+  await page.getByRole("tab", { name: "Results" }).click();
+  await page.getByRole("combobox", { name: "Section" }).click();
+  await page.getByRole("option", { name: "Rizal" }).click();
+}
+
+test("a saved learner's misread answer is corrected from the Results tab", async ({
+  page,
+}) => {
+  const mock = await installSupabaseMock(page, {
+    ...seedRows,
+    sms_exam_results: [savedResult],
+    sms_exam_result_students: [
+      {
+        id: 6001,
+        result_id: 5001,
+        student_id: LEARNERS[1].id,
+        correct_items: [1, 2, 4, 5, 6, 8, 9, 10],
+        answers: ANSWERS_WITH_TWO_WRONG,
+        scan_source: "scan",
+      },
+    ],
+  }, EXAM_PAPER_OPEN);
+
+  await openResultsTab(page);
+
+  const row = page.getByRole("row").filter({ hasText: learnerFullName(1) }).first();
+  await expect(row).toContainText("8 / 10");
+  await row.getByRole("button", { name: "Correct" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("8 / 10");
+  await expect(
+    dialog.getByRole("button", { name: "Save correction" }),
+  ).toBeDisabled();
+
+  // The key for item 3 is B; the scanner read D.
+  await dialog.getByRole("button", { name: /item 3 B$/ }).click();
+  await expect(dialog).toContainText("9 / 10");
+  await expect(dialog).toContainText("(was 8)");
+  await expect(dialog).toContainText("Changed item: 3");
+
+  await dialog.getByRole("button", { name: "Save correction" }).click();
+  await expect(page.getByText(/Saved\..*8 → 9 \/ 10/)).toBeVisible();
+  await expect(dialog).toBeHidden();
+
+  const patch = mock
+    .writesTo("sms_exam_result_students")
+    .find((w) => w.method === "PATCH");
+  expect(patch).toBeDefined();
+  expect(patch?.url).toContain("result_id=eq.5001");
+  expect(patch?.url).toContain(`student_id=eq.${LEARNERS[1].id}`);
+  const body = patch?.body as { answers: string[]; correct_items: number[] };
+  const expected = [...ANSWERS_WITH_TWO_WRONG];
+  expected[2] = "B";
+  expect(body.answers).toEqual(expected);
+  expect(body.correct_items).toEqual([1, 2, 3, 4, 5, 6, 8, 9, 10]);
+
+  // The class MPS is brought up to date after the correction.
+  expect(
+    mock
+      .writesTo("sms_exam_results")
+      .some((w) => w.method === "PATCH" && (w.body as { mps?: number }).mps !== undefined),
+  ).toBe(true);
+});
+
+test("a hand-encoded result opens with the key's letter on the items it got right", async ({
+  page,
+}) => {
+  const mock = await installSupabaseMock(page, {
+    ...seedRows,
+    sms_exam_results: [savedResult],
+    sms_exam_result_students: [
+      {
+        id: 6001,
+        result_id: 5001,
+        student_id: LEARNERS[0].id,
+        correct_items: [1, 2, 4, 5, 6, 8, 9, 10],
+        answers: [],
+        scan_source: "manual",
+      },
+    ],
+  }, EXAM_PAPER_OPEN);
+
+  await openResultsTab(page);
+  const row = page.getByRole("row").filter({ hasText: learnerFullName(0) }).first();
+  await row.getByRole("button", { name: "Correct" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("8 / 10");
+  // Item 1 was right, so the key's letter (A) is shown as the learner's.
+  await expect(
+    dialog.getByRole("button", { name: /item 1 A$/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  // Item 3 was wrong and the letter is unknown: nothing is invented.
+  for (const letter of ["A", "B", "C", "D"]) {
+    await expect(
+      dialog.getByRole("button", { name: new RegExp(`item 3 ${letter}$`) }),
+    ).toHaveAttribute("aria-pressed", "false");
+  }
+
+  await dialog.getByRole("button", { name: /item 3 B$/ }).click();
+  await dialog.getByRole("button", { name: "Save correction" }).click();
+  await expect(dialog).toBeHidden();
+
+  const body = mock
+    .writesTo("sms_exam_result_students")
+    .find((w) => w.method === "PATCH")?.body as { correct_items: number[] };
+  expect(body.correct_items).toEqual([1, 2, 3, 4, 5, 6, 8, 9, 10]);
+});

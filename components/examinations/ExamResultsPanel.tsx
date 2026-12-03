@@ -31,9 +31,13 @@ import {
   summarize,
   type AnalysisStudent,
 } from "@/lib/utils/itemAnalysis";
-import { BarChart3, ListChecks, Printer, RefreshCw } from "lucide-react";
+import { BarChart3, ListChecks, Pencil, Printer, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
+import {
+  CorrectSavedAnswersDialog,
+  type CorrectionTarget,
+} from "./CorrectSavedAnswersDialog";
 import { ExamNotice } from "./ExamNotice";
 import { ItemAnalysisReport } from "./ItemAnalysisReport";
 import { PrintPortal } from "./PrintPortal";
@@ -86,11 +90,15 @@ export function ExamResultsPanel({
   const [mps, setMps] = useState<number | null>(null);
   const [dateAdministered, setDateAdministered] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resultId, setResultId] = useState<number | null>(null);
+  /** The learner whose saved answers are being corrected. */
+  const [correcting, setCorrecting] = useState<CorrectionTarget | null>(null);
 
   const load = useCallback(async () => {
     if (!sectionId || !examId) {
       setRows([]);
       setMps(null);
+      setResultId(null);
       return;
     }
     setLoading(true);
@@ -103,6 +111,7 @@ export function ExamResultsPanel({
       .eq("school_year", schoolYear)
       .maybeSingle();
 
+    setResultId(result?.id != null ? Number(result.id) : null);
     if (!result?.id) {
       setRows([]);
       setMps(null);
@@ -486,6 +495,24 @@ export function ExamResultsPanel({
                           </td>
                           <td className="app__table_td_actions">
                             <div className="app__table_action_container">
+                              {!readOnly && answerKey.length > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title="Fix an answer that was read or encoded wrong"
+                                  onClick={() =>
+                                    setCorrecting({
+                                      studentId: entry.learner.id,
+                                      name: entry.learner.name,
+                                      answers: entry.row.answers,
+                                      correctItems: entry.row.correctItems,
+                                    })
+                                  }
+                                >
+                                  <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                                  Correct
+                                </Button>
+                              )}
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -505,6 +532,17 @@ export function ExamResultsPanel({
           </div>
         </>
       )}
+
+      <CorrectSavedAnswersDialog
+        open={correcting !== null}
+        onOpenChange={(open) => {
+          if (!open) setCorrecting(null);
+        }}
+        target={correcting}
+        resultId={resultId}
+        answerKey={answerKey}
+        onSaved={load}
+      />
 
       {analysis && (
         <>

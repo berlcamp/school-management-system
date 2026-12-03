@@ -36,7 +36,6 @@ import { Button } from "@/components/ui/button";
 import type { RosterLearner } from "@/hooks/useExamRoster";
 import {
   buildSheetLayout,
-  choiceLetter,
   formatsForItemCount,
   type SheetLayout,
 } from "@/lib/omr/layout";
@@ -65,6 +64,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import { AnswerCorrectionGrid } from "./AnswerCorrectionGrid";
 import { ExamNotice } from "./ExamNotice";
 
 interface ScanScorePanelProps {
@@ -838,7 +838,8 @@ export function ScanScorePanel({
                 the key; a filled circle is what the learner marked.
               </p>
               <AnswerCorrectionGrid
-                sheet={current}
+                label={current.label}
+                answers={current.answers}
                 score={currentScore}
                 answerKey={answerKey}
                 onPick={(index, letter) => overrideAnswer(current.key, index, letter)}
@@ -1222,7 +1223,8 @@ export function ScanScorePanel({
                                 is what this learner marked.
                               </p>
                               <AnswerCorrectionGrid
-                                sheet={sheet}
+                                label={sheet.label}
+                                answers={sheet.answers}
                                 score={score}
                                 answerKey={answerKey}
                                 onPick={(index, letter) =>
@@ -1276,76 +1278,6 @@ export function ScanScorePanel({
           </ul>
         </div>
       )}
-    </div>
-  );
-}
-
-/**
- * One button per choice per item: tap a letter to correct what was read, tap
- * the marked letter again to clear it. The key shows as a hollow green circle;
- * the learner's choice is filled — green when right, red when wrong.
- */
-function AnswerCorrectionGrid({
-  sheet,
-  score,
-  answerKey,
-  onPick,
-}: {
-  sheet: ScannedSheet;
-  score: SheetScore;
-  answerKey: AnswerKeyItem[];
-  onPick: (index: number, letter: string) => void;
-}) {
-  return (
-    <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-4 xl:grid-cols-6">
-      {answerKey.map((item, index) => {
-        const outcome = score.outcomes[index];
-        const response = sheet.answers[index] ?? "";
-        return (
-          <div key={item.itemNumber} className="flex items-center gap-1.5 text-xs">
-            <span className="w-6 shrink-0 text-right tabular-nums text-muted-foreground">
-              {item.itemNumber}.
-            </span>
-            <div className="flex gap-1 sm:gap-0.5">
-              {Array.from({ length: item.choiceCount }, (_, c) => {
-                const letter = choiceLetter(c);
-                const picked = response === letter;
-                const isKey = item.correctAnswer === letter;
-                return (
-                  <button
-                    key={letter}
-                    type="button"
-                    aria-label={`${sheet.label} item ${item.itemNumber} ${letter}`}
-                    aria-pressed={picked}
-                    onClick={() => onPick(index, letter)}
-                    className={cn(
-                      "h-7 w-7 rounded-full border text-[11px] font-semibold transition-colors sm:h-5 sm:w-5 sm:text-[10px]",
-                      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                      picked
-                        ? outcome.status === "correct"
-                          ? "border-emerald-700 bg-emerald-600 text-white"
-                          : "border-red-700 bg-red-600 text-white"
-                        : isKey
-                          ? "border-emerald-600 text-emerald-700"
-                          : "border-input text-muted-foreground hover:border-foreground/40",
-                    )}
-                  >
-                    {letter}
-                  </button>
-                );
-              })}
-            </div>
-            {response === MULTI_MARK && (
-              <span
-                className="font-semibold text-red-700"
-                title="Two marks were read for this item"
-              >
-                ?
-              </span>
-            )}
-          </div>
-        );
-      })}
     </div>
   );
 }
