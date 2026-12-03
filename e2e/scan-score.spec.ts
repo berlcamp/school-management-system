@@ -746,3 +746,123 @@ test("saving the key re-scores results saved before it was keyed", async ({
   // (8 + 3) / 2 = 5.5 of 10 = 55%
   expect(mpsPatch?.body).toEqual({ mps: 55, total_items: 10 });
 });
+
+const CLASS_RECORDS = [
+  {
+    id: 9001,
+    teacher_id: 501,
+    section_id: SECTION_ROWS[0].section_id,
+    school_year: OWNED_EXAM.tos.school_year,
+    grading_period: 1,
+    subject_id: 801,
+    is_posted: true,
+    unposted_at: null,
+    subject: { name: "Science 5" },
+  },
+  {
+    id: 9002,
+    teacher_id: 501,
+    section_id: SECTION_ROWS[0].section_id,
+    school_year: OWNED_EXAM.tos.school_year,
+    grading_period: 1,
+    subject_id: 802,
+    is_posted: false,
+    unposted_at: null,
+    subject: { name: "English 5" },
+  },
+];
+
+const ST_ITEMS = [
+  { id: 9101, class_record_id: 9001, component: "ST", label: "ST1", max_score: 100 },
+  { id: 9102, class_record_id: 9001, component: "ST", label: "ST2", max_score: 100 },
+  { id: 9103, class_record_id: 9001, component: "ST", label: "TE", max_score: 100 },
+  { id: 9203, class_record_id: 9002, component: "ST", label: "TE", max_score: 100 },
+];
+
+test("exam scores are sent to the teacher's class record TE column, after a preview", async ({
+  page,
+}) => {
+  const mock = await installSupabaseMock(page, {
+    ...seedRows,
+    sms_subject_schedules: [
+      { ...SECTION_ROWS[0], subject_id: 801, grading_periods: null },
+    ],
+    sms_exam_results: [savedResult],
+    sms_exam_result_students: [
+      {
+        id: 6001,
+        result_id: 5001,
+        student_id: LEARNERS[0].id,
+        correct_items: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        answers: [],
+        scan_source: "manual",
+      },
+      {
+        id: 6002,
+        result_id: 5001,
+        student_id: LEARNERS[1].id,
+        correct_items: [1, 2, 4, 5, 6, 8, 9, 10],
+        answers: ANSWERS_WITH_TWO_WRONG,
+        scan_source: "scan",
+      },
+    ],
+    sms_class_records: CLASS_RECORDS,
+    sms_class_record_items: ST_ITEMS,
+    sms_class_record_scores: [{ item_id: 9103, student_id: LEARNERS[0].id, raw_score: 7 }],
+    sms_grades: [],
+  }, EXAM_PAPER_OPEN);
+
+  await openResultsTab(page);
+  await page.getByRole("button", { name: "Send to Class Record" }).click();
+
+  const dialog = page.getByRole("dialog");
+  // "Science" on the TOS picks Science 5 over English 5; a Periodical Test is TE.
+  await expect(dialog.getByRole("combobox", { name: "Class record" })).toContainText("Science 5");
+  await expect(dialog.getByRole("combobox", { name: "Examinations column" })).toContainText("TE");
+  await expect(dialog).toContainText("1 new score");
+  await expect(dialog).toContainText("1 replaces a score already in TE");
+  await expect(dialog).toContainText(`${learnerFullName(0)}7 → 10`);
+  await expect(dialog).toContainText("changes from 100 to 10");
+  expect(mock.writesTo("sms_class_record_scores")).toHaveLength(0);
+
+  await dialog.getByRole("button", { name: "Send to Class Record" }).click();
+  await expect(page.getByText(/Sent 2 score\(s\) to Science 5 · .* · TE\. Grades posted\./)).toBeVisible();
+
+  const upsert = mock.writesTo("sms_class_record_scores").find((w) => w.method === "POST");
+  expect(upsert?.body).toEqual([
+    { item_id: 9103, student_id: LEARNERS[0].id, raw_score: 10 },
+    { item_id: 9103, student_id: LEARNERS[1].id, raw_score: 8 },
+  ]);
+  const hps = mock.writesTo("sms_class_record_items").find((w) => w.method === "PATCH");
+  expect(hps?.url).toContain("id=eq.9103");
+  expect(hps?.body).toEqual({ max_score: 10 });
+  // Lowering the HPS comes after the scores (the 162 trigger).
+  const order = mock.writes.map((w) => w.table);
+  expect(order.indexOf("sms_class_record_scores")).toBeLessThan(order.indexOf("sms_class_record_items"));
+  expect(mock.writesTo("rpc/post_class_record_grades")[0]?.body).toEqual({ p_class_record_id: 9001 });
+});
+
+test("with no class record for the section and term, nothing can be sent", async ({ page }) => {
+  await installSupabaseMock(page, {
+    ...seedRows,
+    sms_exam_results: [savedResult],
+    sms_exam_result_students: [
+      {
+        id: 6001,
+        result_id: 5001,
+        student_id: LEARNERS[0].id,
+        correct_items: [1, 2, 3],
+        answers: [],
+        scan_source: "manual",
+      },
+    ],
+    sms_class_records: [],
+    sms_class_record_items: [],
+  }, EXAM_PAPER_OPEN);
+
+  await openResultsTab(page);
+  await page.getByRole("button", { name: "Send to Class Record" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("No class record to send to yet");
+  await expect(dialog.getByRole("button", { name: "Send to Class Record" })).toBeDisabled();
+});

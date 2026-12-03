@@ -31,7 +31,14 @@ import {
   summarize,
   type AnalysisStudent,
 } from "@/lib/utils/itemAnalysis";
-import { BarChart3, ListChecks, Pencil, Printer, RefreshCw } from "lucide-react";
+import {
+  BarChart3,
+  BookOpenCheck,
+  ListChecks,
+  Pencil,
+  Printer,
+  RefreshCw,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
@@ -39,6 +46,10 @@ import {
   type CorrectionTarget,
 } from "./CorrectSavedAnswersDialog";
 import { ExamNotice } from "./ExamNotice";
+import {
+  SendToClassRecordDialog,
+  type ClassRecordLink,
+} from "./SendToClassRecordDialog";
 import { ItemAnalysisReport } from "./ItemAnalysisReport";
 import { PrintPortal } from "./PrintPortal";
 
@@ -59,6 +70,8 @@ interface ExamResultsPanelProps {
   refreshToken: number;
   /** A school head viewing a section they do not teach — nothing to record. */
   readOnly?: boolean;
+  /** Where "Send to Class Record" files the scores; null hides the button. */
+  classRecordLink?: ClassRecordLink | null;
   onGoToStep: (step: string) => void;
 }
 
@@ -84,8 +97,10 @@ export function ExamResultsPanel({
   teacherName,
   refreshToken,
   readOnly = false,
+  classRecordLink = null,
   onGoToStep,
 }: ExamResultsPanelProps) {
+  const [sendOpen, setSendOpen] = useState(false);
   const [rows, setRows] = useState<SavedRow[]>([]);
   const [mps, setMps] = useState<number | null>(null);
   const [dateAdministered, setDateAdministered] = useState<string | null>(null);
@@ -187,6 +202,18 @@ export function ExamResultsPanel({
       rank: rankByStudent.get(entry.learner.id) ?? null,
     }));
   }, [rows, learners, answerKey]);
+
+  /** Each scored learner's points, for Send to Class Record. */
+  const classRecordScores = useMemo(
+    () =>
+      scored.map((entry) => ({
+        studentId: entry.learner.id,
+        name: entry.learner.name,
+        points: entry.score.points,
+      })),
+    [scored],
+  );
+  const examMaxPoints = scored[0]?.score.maxPoints ?? 0;
 
   /**
    * Difficulty / discrimination / MPS, computed straight from the saved rows.
@@ -417,6 +444,17 @@ export function ExamResultsPanel({
                   Print item analysis
                 </Button>
               )}
+              {!readOnly && classRecordLink && examMaxPoints > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-9"
+                  onClick={() => setSendOpen(true)}
+                >
+                  <BookOpenCheck className="mr-1.5 h-4 w-4" />
+                  Send to Class Record
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="green"
@@ -543,6 +581,19 @@ export function ExamResultsPanel({
         answerKey={answerKey}
         onSaved={load}
       />
+
+      {classRecordLink && sendOpen && (
+        <SendToClassRecordDialog
+          open={sendOpen}
+          onOpenChange={setSendOpen}
+          link={classRecordLink}
+          sectionId={Number(sectionId)}
+          sectionName={sectionName}
+          schoolYear={schoolYear}
+          scores={classRecordScores}
+          maxPoints={examMaxPoints}
+        />
+      )}
 
       {analysis && (
         <>

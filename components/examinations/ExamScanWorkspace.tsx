@@ -76,6 +76,7 @@ import { ExamReleaseCodeCard } from "./ExamReleaseCodeCard";
 import { ExamStepRail, type ExamStep, type StepTone } from "./ExamStepRail";
 import { ExamUnlockPanel } from "./ExamUnlockPanel";
 import { ExamResultsPanel } from "./ExamResultsPanel";
+import type { ClassRecordLink } from "./SendToClassRecordDialog";
 import { ScanScorePanel } from "./ScanScorePanel";
 
 interface ExamHeader {
@@ -91,6 +92,8 @@ interface ExamHeader {
   isPublished: boolean;
   tos: {
     subject_name: string;
+    /** A school TOS's subject; NULL on a division TOS (subjects are per school). */
+    subject_id: number | null;
     grade_level: number;
     exam_type: string;
     grading_period: number;
@@ -191,6 +194,20 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
           { userId, schoolId, type: user?.type ?? null, isAuthorizedAuthor },
         )
       : { canEditKey: false, canHoldCode: false, canCorrectKey: false };
+  // Where "Send to Class Record" files this exam's scores.
+  const classRecordLink = useMemo<ClassRecordLink | null>(
+    () =>
+      exam
+        ? {
+            examType: exam.tos.exam_type,
+            gradingPeriod: Number(exam.tos.grading_period),
+            subjectId:
+              exam.tos.subject_id != null ? Number(exam.tos.subject_id) : null,
+            subjectName: exam.tos.subject_name,
+          }
+        : null,
+    [exam],
+  );
   // QA keys / corrects the letters of an approved division exam (243).
   const keyLettersOnly = !canEditKey && canCorrectKey;
 
@@ -203,7 +220,7 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
       // Kept as one literal — PostgREST types the select string at the type
       // level, and a concatenated string loses that inference.
       .select(
-        "id, version_label, title, school_id, is_school_shared, created_by, review_status, is_published, tos:tos_id!inner(subject_name, grade_level, exam_type, grading_period, school_year, title)",
+        "id, version_label, title, school_id, is_school_shared, created_by, review_status, is_published, tos:tos_id!inner(subject_name, subject_id, grade_level, exam_type, grading_period, school_year, title)",
       )
       .eq("id", Number(examId))
       .maybeSingle();
@@ -724,6 +741,7 @@ export function ExamScanWorkspace({ examId, mode }: ExamScanWorkspaceProps) {
                   teacherName={user?.name ?? null}
                   refreshToken={resultsToken}
                   readOnly={resultsReadOnly}
+                  classRecordLink={classRecordLink}
                   onGoToStep={setStep}
                 />
               </TabsContent>
