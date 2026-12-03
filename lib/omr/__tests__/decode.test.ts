@@ -10,6 +10,7 @@ import {
   marksFromLetters,
   renderSheet,
   rotate180,
+  shadeVertically,
   stampWatermark,
   warpImage,
   type SheetContent,
@@ -145,6 +146,65 @@ describe("decodeSheet — sheets that are not ideal", () => {
     expect(image.width).toBeGreaterThan(2000);
     const sheet = expectOk(decodeSheet(image, layout));
     expect(sheet.answers).toEqual(ANSWERS);
+  });
+});
+
+/**
+ * A 50-item sheet in pencil, photographed under uneven light. Before the
+ * bubbles were read against a LOCAL threshold, Otsu's single cutoff for the
+ * whole photo could land darker than the pencil: medium pencil lost the bottom
+ * rows of each column (24, 25, 49) — the pattern a real class photo showed —
+ * and lighter pencil read every item as blank.
+ */
+describe("decodeSheet — pencil under uneven light", () => {
+  const LETTERS = ["A", "B", "C", "D"];
+  const fifty = Array.from({ length: 50 }, (_, i) => LETTERS[(i * 7) % 4]);
+
+  function pencilSheet(letters: (string | null)[], markGray: number) {
+    const { layout, content } = sheetFor(letters);
+    const image = renderSheet(layout, content, { markGray, noise: 20, seed: 3 });
+    return { layout, content, image };
+  }
+
+  it("reads medium pencil when the bottom of the photo is brighter", () => {
+    const { layout, image } = pencilSheet(fifty, 130);
+    shadeVertically(image, 0.7, 1);
+    const sheet = expectOk(decodeSheet(image, layout));
+    expect(sheet.flags.blankItems).toEqual([]);
+    expect(sheet.answers).toEqual(fifty);
+  });
+
+  it("reads light pencil on an evenly lit photo", () => {
+    const { layout, image } = pencilSheet(fifty, 150);
+    const sheet = expectOk(decodeSheet(image, layout));
+    expect(sheet.flags.blankItems).toEqual([]);
+    expect(sheet.answers).toEqual(fifty);
+  });
+
+  for (const [top, bottom] of [
+    [0.8, 1],
+    [1, 0.8],
+  ] as const) {
+    it(`reads light pencil with light falling ${top} → ${bottom}`, () => {
+      const { layout, image } = pencilSheet(fifty, 150);
+      shadeVertically(image, top, bottom);
+      const sheet = expectOk(decodeSheet(image, layout));
+      expect(sheet.answers).toEqual(fifty);
+    });
+  }
+
+  it("still reports a real blank and a real double mark under uneven light", () => {
+    const letters: (string | null)[] = [...fifty];
+    letters[20] = null; // item 21 left blank
+    const { layout, content } = sheetFor(letters);
+    content.marks[43] = [0, 2]; // item 44 shaded twice
+    const image = renderSheet(layout, content, { markGray: 130, noise: 20, seed: 3 });
+    shadeVertically(image, 0.7, 1);
+    const sheet = expectOk(decodeSheet(image, layout));
+
+    expect(sheet.flags.blankItems).toEqual([21]);
+    expect(sheet.flags.multiMarkItems).toEqual([44]);
+    expect(sheet.studentId).toBe(STUDENT_ID);
   });
 });
 

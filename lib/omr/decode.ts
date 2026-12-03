@@ -23,7 +23,16 @@
  *                                An upside-down sheet decodes correctly instead
  *                                of producing a page of garbage answers.
  *   5. Bubble sampling         — sample the inner disc of each bubble (never the
- *                                printed ring) and take the dark fraction.
+ *                                printed ring) and take the dark fraction, on a
+ *                                LOCALLY thresholded copy of the image: a pixel
+ *                                is ink when it is clearly darker than the paper
+ *                                around it. Otsu's single cutoff (step 1) finds
+ *                                the black printed markers well but can land
+ *                                darker than a pencil mark — then every mark in
+ *                                that part of the photo reads as blank, which is
+ *                                how whole bands of a phone photo came back
+ *                                empty. Uneven light (a shadow, a bright patch)
+ *                                moves the paper, and the local cutoff with it.
  *
  * Step 2 has a fallback. The corner search assumes the sheet fills the image,
  * which a phone photo of one sheet does. A cut half / quarter strip laid on a
@@ -196,6 +205,57 @@ function binarize(gray: GrayImage, threshold: number): Uint8Array {
   const out = new Uint8Array(gray.width * gray.height);
   for (let i = 0; i < out.length; i += 1) {
     out[i] = gray.data[i] <= threshold ? 1 : 0;
+  }
+  return out;
+}
+
+/**
+ * How much darker than the local mean a pixel must be to count as ink when
+ * reading bubbles (Bradley–Roth adaptive threshold).
+ */
+const LOCAL_DARKNESS = 0.15;
+/** Local window side, as a fraction of the image's longer side. */
+const LOCAL_WINDOW_FRACTION = 1 / 8;
+
+/**
+ * 1 where the pixel is clearly darker than the mean of the window around it
+ * (Bradley–Roth, via an integral image). Used for bubble sampling only — the
+ * window is many bubbles wide, so a shaded bubble is judged against the paper
+ * near it rather than against one cutoff for the whole photo.
+ */
+export function binarizeLocal(gray: GrayImage): Uint8Array {
+  const { width, height, data } = gray;
+  const stride = width + 1;
+  // Max sum = 255 × 1600 × ~2300 ≈ 9.4e8, inside Uint32.
+  const integral = new Uint32Array(stride * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let rowSum = 0;
+    for (let x = 0; x < width; x += 1) {
+      rowSum += data[y * width + x];
+      integral[(y + 1) * stride + (x + 1)] = integral[y * stride + (x + 1)] + rowSum;
+    }
+  }
+
+  const half = Math.max(
+    4,
+    Math.round((Math.max(width, height) * LOCAL_WINDOW_FRACTION) / 2),
+  );
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - half);
+    const y1 = Math.min(height, y + half + 1);
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.max(0, x - half);
+      const x1 = Math.min(width, x + half + 1);
+      const sum =
+        integral[y1 * stride + x1] -
+        integral[y0 * stride + x1] -
+        integral[y1 * stride + x0] +
+        integral[y0 * stride + x0];
+      const area = (x1 - x0) * (y1 - y0);
+      out[y * width + x] =
+        data[y * width + x] * area <= sum * (1 - LOCAL_DARKNESS) ? 1 : 0;
+    }
   }
   return out;
 }
@@ -732,13 +792,14 @@ export function decodeSheet(input: GrayImage, layout: SheetLayout): DecodeResult
   const gray = downscaleGray(input);
   const { width, height } = gray;
   const bin = binarize(gray, otsuThreshold(gray));
+  const marks = binarizeLocal(gray);
 
   const corners = findMarkers(bin, width, height, layout);
-  if (corners) return readFromCorners(bin, width, height, layout, corners);
+  if (corners) return readFromCorners(marks, width, height, layout, corners);
 
   // The sheet does not fill the image (a strip on a flatbed): look anywhere.
   for (const quad of findFreeQuads(bin, width, height, [layout])) {
-    const result = readFromCorners(bin, width, height, layout, quad.corners);
+    const result = readFromCorners(marks, width, height, layout, quad.corners);
     if (result.ok) return result;
   }
   return { ok: false, reason: MARKERS_NOT_FOUND };
@@ -769,12 +830,13 @@ export function decodeSheets(
   const gray = downscaleGray(input);
   const { width, height } = gray;
   const bin = binarize(gray, otsuThreshold(gray));
+  const marks = binarizeLocal(gray);
 
   let lastFailure: string | null = null;
   for (const layout of layouts) {
     const corners = findMarkers(bin, width, height, layout);
     if (!corners) continue;
-    const result = readFromCorners(bin, width, height, layout, corners);
+    const result = readFromCorners(marks, width, height, layout, corners);
     if (result.ok) {
       return { ok: true, sheets: [{ ...result.sheet, format: layout.format }] };
     }
@@ -787,7 +849,7 @@ export function decodeSheets(
   for (const quad of findFreeQuads(bin, width, height, layouts)) {
     if (quad.members.some((m) => used.has(m))) continue;
     if (accepted.some((box) => insideBox(centroid(quad.corners), box))) continue;
-    const result = readFromCorners(bin, width, height, quad.layout, quad.corners);
+    const result = readFromCorners(marks, width, height, quad.layout, quad.corners);
     if (!result.ok) {
       lastFailure = result.reason;
       continue;
@@ -807,7 +869,10 @@ export function decodeSheets(
   return { ok: false, reason: lastFailure ?? MARKERS_NOT_FOUND };
 }
 
-/** Everything after the markers are found: orientation, ID and answers. */
+/**
+ * Everything after the markers are found: orientation, ID and answers.
+ * `bin` is the locally thresholded image (`binarizeLocal`), not Otsu's.
+ */
 function readFromCorners(
   bin: Uint8Array,
   width: number,

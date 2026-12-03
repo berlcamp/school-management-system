@@ -256,3 +256,18 @@ export function marksFromLetters(
     letter === null || letter === "" ? null : letter.toUpperCase().charCodeAt(0) - 65,
   );
 }
+
+/**
+ * Light falling unevenly across a phone photo: every pixel is scaled by a
+ * factor running from `top` at the first row to `bottom` at the last, so the
+ * paper itself is greyer at one end than the other.
+ */
+export function shadeVertically(img: GrayImage, top: number, bottom: number): void {
+  for (let y = 0; y < img.height; y += 1) {
+    const factor = top + (bottom - top) * (y / Math.max(1, img.height - 1));
+    for (let x = 0; x < img.width; x += 1) {
+      const i = y * img.width + x;
+      img.data[i] = Math.max(0, Math.min(255, Math.round(img.data[i] * factor)));
+    }
+  }
+}
