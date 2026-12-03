@@ -20,7 +20,7 @@ import {
   type TeacherLoadSubject,
   examInTeacherLoad,
 } from "@/lib/utils/examSubjectScope";
-import { escapeIlikePattern } from "@/lib/utils";
+import { examKeywordFilter } from "@/lib/utils/examKeywordFilter";
 import { FileText, Plus } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -143,9 +143,8 @@ export default function Page() {
       // and, for the school head, assistant head, school admin or a super admin, every exam at the
       // active school (they answer for the school's papers; the super admin walks the scan
       // flow end to end). Opening a sealed paper still needs its code (161/236).
-      const keywordFilter = filter.keyword
-        ? `title.ilike.%${escapeIlikePattern(filter.keyword)}%,version_label.ilike.%${escapeIlikePattern(filter.keyword)}%`
-        : null;
+      const keywordFilter = await examKeywordFilter(filter.keyword);
+      if (!isMounted) return;
       const tierFilter = visibleTierFilter(userId, schoolId, userType);
 
       let query = supabase

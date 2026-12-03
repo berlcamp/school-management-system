@@ -12,7 +12,7 @@ import { PER_PAGE } from "@/lib/constants";
 import { useAppDispatch, useAppSelector } from "@/lib/redux/hook";
 import { addList } from "@/lib/redux/listSlice";
 import { supabase } from "@/lib/supabase/client";
-import { escapeIlikePattern } from "@/lib/utils";
+import { examKeywordFilter } from "@/lib/utils/examKeywordFilter";
 import { FileText } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -50,12 +50,9 @@ export default function Page() {
         .select(TOS_JOIN, { count: "exact" })
         .is("school_id", null);
 
-      if (filter.keyword) {
-        const escaped = escapeIlikePattern(filter.keyword);
-        query = query.or(
-          `title.ilike.%${escaped}%,version_label.ilike.%${escaped}%`,
-        );
-      }
+      const keywordFilter = await examKeywordFilter(filter.keyword);
+      if (!isMounted) return;
+      if (keywordFilter) query = query.or(keywordFilter);
       if (filter.grade_level !== undefined) {
         query = query.eq("tos.grade_level", filter.grade_level);
       }
