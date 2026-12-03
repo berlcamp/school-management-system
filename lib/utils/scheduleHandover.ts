@@ -12,7 +12,8 @@
  * record scores in it: the scores belong to their class record
  * (`sms_class_records.teacher_id`), and the new teacher would open an empty
  * one. `fetchEncodedPeriods` is that check; the schedule form applies it to a
- * handover and to an edit that narrows a row or changes its teacher.
+ * handover and to an edit that narrows a row or changes its teacher. Only
+ * scores of learners the class record lists count (classRecordRoster.ts).
  */
 
 import type { supabase as browserClient } from "@/lib/supabase/client";
@@ -24,6 +25,11 @@ import {
   type ScheduleTermOption,
   type ScheduleTerms,
 } from "@/lib/utils/scheduleTerms";
+import {
+  fetchClassRecordRosterIds,
+  fetchSubjectIsSelective,
+  type ClassRecordSlot,
+} from "@/lib/utils/classRecordRoster";
 
 const SCHEDULES = "sms_subject_schedules";
 
@@ -152,47 +158,63 @@ export function periodsKeptByOtherRows(
   return [...kept].sort((a, b) => a - b);
 }
 
-/** One probe: does any of these items carry an entered score (raw_score not NULL)? */
+/**
+ * One probe: does any of these items carry an entered score (raw_score not
+ * NULL) for a learner the class record lists? A score held by a learner who
+ * has since left the list (transferred out, dropped, taken off a roster) is
+ * not shown on the page, so the teacher could never clear it — counting it
+ * would block a hand-over nobody can unblock.
+ */
 async function itemsHaveScores(
   supabase: ScheduleClient,
   itemIds: number[],
+  rosterIds: string[],
 ): Promise<boolean> {
-  if (itemIds.length === 0) return false;
+  if (itemIds.length === 0 || rosterIds.length === 0) return false;
   const { data, error } = await supabase
     .from("sms_class_record_scores")
     .select("item_id")
     .in("item_id", itemIds)
+    .in("student_id", rosterIds)
     .not("raw_score", "is", null)
     .limit(1);
   if (error) throw new Error(error.message);
   return (data ?? []).length > 0;
 }
 
+async function rosterFor(
+  supabase: ScheduleClient,
+  slot: ClassRecordSlot,
+): Promise<string[]> {
+  const selective = await fetchSubjectIsSelective(supabase, slot.subjectId);
+  return fetchClassRecordRosterIds(supabase, slot, selective);
+}
+
 /**
- * Whether one class record holds an entered score — the same rule as
- * `fetchEncodedPeriods`. Throws on a read error, so a failed check never reads
- * as "empty" and lets a record be moved.
+ * Whether one class record holds an entered score for a learner it lists —
+ * the same rule as `fetchEncodedPeriods`. Throws on a read error, so a failed
+ * check never reads as "empty" and lets a record be moved.
  */
 export async function recordHasScores(
   supabase: ScheduleClient,
   recordId: number,
+  slot: ClassRecordSlot,
 ): Promise<boolean> {
   const { data, error } = await supabase
     .from("sms_class_record_items")
     .select("id")
     .eq("class_record_id", recordId);
   if (error) throw new Error(error.message);
-  return itemsHaveScores(
-    supabase,
-    ((data ?? []) as { id: number }[]).map((i) => i.id),
-  );
+  const itemIds = ((data ?? []) as { id: number }[]).map((i) => i.id);
+  if (itemIds.length === 0) return false;
+  return itemsHaveScores(supabase, itemIds, await rosterFor(supabase, slot));
 }
 
 /**
  * Grading periods in which `teacherId` has a class record for this subject,
  * section and school year holding at least one entered score (raw_score not
- * NULL). Throws on a read error, so a failed check never reads as "nothing
- * encoded".
+ * NULL) for a learner the class record lists. Throws on a read error, so a
+ * failed check never reads as "nothing encoded".
  */
 export async function fetchEncodedPeriods(
   supabase: ScheduleClient,
@@ -218,6 +240,9 @@ export async function fetchEncodedPeriods(
     );
   if (itemsError) throw new Error(itemsError.message);
   const itemRows = (items ?? []) as { id: number; class_record_id: number }[];
+  if (itemRows.length === 0) return [];
+
+  const roster = await rosterFor(supabase, args);
 
   // One small probe per record (at most four) rather than every score of the
   // section, which could run past PostgREST's row cap and drop a period.
@@ -226,7 +251,9 @@ export async function fetchEncodedPeriods(
     const itemIds = itemRows
       .filter((i) => String(i.class_record_id) === String(record.id))
       .map((i) => i.id);
-    if (await itemsHaveScores(supabase, itemIds)) encoded.add(Number(record.grading_period));
+    if (await itemsHaveScores(supabase, itemIds, roster)) {
+      encoded.add(Number(record.grading_period));
+    }
   }
   return [...encoded].sort((a, b) => a - b);
 }

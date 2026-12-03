@@ -59,6 +59,16 @@ function fakeClient(
         preds.push((r) => vals.map(String).includes(String(r[col])));
         return builder;
       },
+      gt: (col: string, val: number) => {
+        filters.push(`${col}>${val}`);
+        preds.push((r) => Number(r[col]) > val);
+        return builder;
+      },
+      maybeSingle: () =>
+        Promise.resolve({
+          data: (tables[table] ?? []).find((r) => preds.every((p) => p(r))) ?? null,
+          error: null,
+        }),
       not: (col: string) => {
         filters.push(`${col} not null`);
         preds.push((r) => r[col] != null);
@@ -171,6 +181,14 @@ describe("periodsKeptByOtherRows", () => {
   });
 });
 
+const enrolled = (studentId: number) => ({
+  student_id: studentId,
+  section_id: 7,
+  school_year: "2026-2027",
+  status: "approved",
+  enrollment_status: "active",
+});
+
 describe("fetchEncodedPeriods", () => {
   it("returns only periods whose class record holds a non-null score", async () => {
     const { client } = fakeClient({
@@ -190,6 +208,8 @@ describe("fetchEncodedPeriods", () => {
         { item_id: 131, student_id: 1, raw_score: 8 },
         { item_id: 141, student_id: 1, raw_score: 5 },
       ],
+      sms_subjects: [{ id: 5, selective_enrolment: false, is_madrasah: false }],
+      sms_enrollments: [enrolled(1)],
     });
     await expect(
       fetchEncodedPeriods(client, {
@@ -199,6 +219,68 @@ describe("fetchEncodedPeriods", () => {
         teacherId: 9,
       }),
     ).resolves.toEqual([3]);
+  });
+
+  it("ignores a score held by a learner who has left the section", async () => {
+    // Production case: every Term 2 cell cleared but one, on a learner who
+    // transferred out and so no longer shows on the class record.
+    const { client } = fakeClient({
+      sms_class_records: [
+        { id: 11, subject_id: 5, section_id: 7, school_year: "2026-2027", grading_period: 1, teacher_id: 9 },
+        { id: 12, subject_id: 5, section_id: 7, school_year: "2026-2027", grading_period: 2, teacher_id: 9 },
+      ],
+      sms_class_record_items: [
+        { id: 101, class_record_id: 11 },
+        { id: 121, class_record_id: 12 },
+      ],
+      sms_class_record_scores: [
+        { item_id: 101, student_id: 1, raw_score: 18 },
+        { item_id: 101, student_id: 2, raw_score: 17 },
+        { item_id: 121, student_id: 1, raw_score: null },
+        { item_id: 121, student_id: 2, raw_score: 19 },
+      ],
+      sms_subjects: [{ id: 5, selective_enrolment: false, is_madrasah: false }],
+      sms_enrollments: [enrolled(1), { ...enrolled(2), enrollment_status: "transferred_out" }],
+    });
+    await expect(
+      fetchEncodedPeriods(client, {
+        subjectId: 5,
+        sectionId: 7,
+        schoolYear: "2026-2027",
+        teacherId: 9,
+      }),
+    ).resolves.toEqual([1]);
+  });
+
+  it("counts a selective subject's roster and graded learners, not the section", async () => {
+    const { client } = fakeClient({
+      sms_class_records: [
+        { id: 11, subject_id: 5, section_id: 7, school_year: "2026-2027", grading_period: 1, teacher_id: 9 },
+        { id: 12, subject_id: 5, section_id: 7, school_year: "2026-2027", grading_period: 2, teacher_id: 9 },
+      ],
+      sms_class_record_items: [
+        { id: 101, class_record_id: 11 },
+        { id: 121, class_record_id: 12 },
+      ],
+      sms_class_record_scores: [
+        // Learner 3 is off the roster but has a grade, so still listed
+        { item_id: 101, student_id: 3, raw_score: 10 },
+        // Learner 4 is enrolled in the section but not on the roster
+        { item_id: 121, student_id: 4, raw_score: 10 },
+      ],
+      sms_subjects: [{ id: 5, selective_enrolment: true, is_madrasah: false }],
+      sms_student_subjects: [{ subject_id: 5, section_id: 7, school_year: "2026-2027", student_id: 1 }],
+      sms_grades: [{ subject_id: 5, section_id: 7, school_year: "2026-2027", student_id: 3, grade: 85 }],
+      sms_enrollments: [enrolled(4)],
+    });
+    await expect(
+      fetchEncodedPeriods(client, {
+        subjectId: 5,
+        sectionId: 7,
+        schoolYear: "2026-2027",
+        teacherId: 9,
+      }),
+    ).resolves.toEqual([1]);
   });
 
   it("is empty when the teacher has no class record", async () => {

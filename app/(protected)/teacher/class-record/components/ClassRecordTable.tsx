@@ -30,6 +30,7 @@ import { getCurrentSchoolYear } from "@/lib/utils/schoolYear";
 import { scheduleCoversPeriod } from "@/lib/utils/scheduleTerms";
 import { shouldTakeOverRecord } from "@/lib/utils/classRecordOwnership";
 import { recordHasScores } from "@/lib/utils/scheduleHandover";
+import { fetchClassRecordRosterIds } from "@/lib/utils/classRecordRoster";
 import { fetchStaffNames } from "@/lib/utils/staff";
 import {
   ClassRecord,
@@ -469,7 +470,11 @@ export function ClassRecordTable({
         };
         const openerCovers = await coversTerm(teacherId);
         const ownerCoversPeriod = ownerId == null ? false : await coversTerm(ownerId);
-        const hasScores = await recordHasScores(supabase, Number(found.id));
+        const hasScores = await recordHasScores(supabase, Number(found.id), {
+          subjectId,
+          sectionId,
+          schoolYear,
+        });
         if (
           shouldTakeOverRecord({
             openerId: teacherId,
@@ -581,42 +586,19 @@ export function ClassRecordTable({
 
   const loadStudents = useCallback(
     async (isSelective: boolean): Promise<Student[]> => {
+      // The roster rule is shared with the schedule hand-over check
+      // (classRecordRoster.ts): a score is "encoded" only if it is on a learner
+      // this page lists. For a selective subject that is the roster UNION
+      // whoever already has a grade for it (migration 179).
       let studentIds: string[] = [];
-      if (isSelective) {
-        // The roster, UNION whoever already has a grade for the subject.
-        // Removing a learner from a roster must never hide scores already
-        // encoded against them — the same rule the grade entry table and the
-        // report card apply (migration 179).
-        const [{ data }, { data: gradedRows }] = await Promise.all([
-          supabase
-            .from("sms_student_subjects")
-            .select("student_id")
-            .eq("subject_id", subjectId)
-            .eq("section_id", sectionId)
-            .eq("school_year", schoolYear),
-          supabase
-            .from("sms_grades")
-            .select("student_id")
-            .eq("subject_id", subjectId)
-            .eq("section_id", sectionId)
-            .eq("school_year", schoolYear)
-            .gt("grade", 0),
-        ]);
-        studentIds = Array.from(
-          new Set([
-            ...(data || []).map((d) => String(d.student_id)),
-            ...(gradedRows || []).map((g) => String(g.student_id)),
-          ])
+      try {
+        studentIds = await fetchClassRecordRosterIds(
+          supabase,
+          { subjectId, sectionId, schoolYear },
+          isSelective,
         );
-      } else {
-        const { data } = await supabase
-          .from("sms_enrollments")
-          .select("student_id, enrollment_status")
-          .eq("section_id", sectionId)
-          .eq("school_year", schoolYear)
-          .eq("status", "approved")
-          .in("enrollment_status", ENROLLED_LIFECYCLE_STATUSES);
-        studentIds = (data || []).map((d) => String(d.student_id));
+      } catch {
+        studentIds = [];
       }
       if (studentIds.length === 0) return [];
       const { data: studentRows } = await supabase
