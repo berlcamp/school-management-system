@@ -36,6 +36,7 @@ import { getGradingPeriodLabel } from "@/lib/utils/schoolYear";
 import { generateTosTitle } from "@/lib/utils/tos";
 import type { Exam } from "@/types";
 import { Eye, MoreVertical, Pencil, ScanLine, Trash2 } from "lucide-react";
+import { useScannedExamSummary } from "./useScannedExamSummary";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
@@ -129,6 +130,13 @@ export function ExamList({
   );
   const authorKey = authorIds.join(",");
 
+  // Super admin only: which exams on this page hold scanned results, so they
+  // know which to open and check. Nobody else is asked for it.
+  const isSuperAdmin = userType === "super admin";
+  const scanned = useScannedExamSummary(
+    isSuperAdmin ? list.map((item) => Number(item.id)) : [],
+  );
+
   useEffect(() => {
     if (!authorKey) {
       setAuthors({});
@@ -213,6 +221,15 @@ export function ExamList({
                           className={`mt-0.5 app__chip ${EXAM_TIER_BADGE_CLASS[examTier(item)]}`}
                         >
                           {tierBadge(item)}
+                        </span>
+                      )}
+                      {isSuperAdmin && scanned[Number(item.id)] && (
+                        <span
+                          className="mt-0.5 app__chip app__chip_success inline-flex items-center gap-1"
+                          title={`Scanned results: ${scanned[Number(item.id)].learners} learner${scanned[Number(item.id)].learners === 1 ? "" : "s"} in ${scanned[Number(item.id)].sections} section${scanned[Number(item.id)].sections === 1 ? "" : "s"}. Open the exam → Results to check them.`}
+                        >
+                          <ScanLine className="h-3 w-3" />
+                          Scanned · {scanned[Number(item.id)].learners}
                         </span>
                       )}
                       {authorName(item) && (

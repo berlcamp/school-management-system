@@ -108,3 +108,57 @@ test("a school head still sees every exam", async ({ page }) => {
   await expect(page.getByText("English 6 — not my grade")).toBeVisible();
   await expect(page.getByText("Mathematics 5 — not my subject")).toBeVisible();
 });
+
+// Exam 1 has two scanned learners in one section; exam 2 was encoded by hand.
+const RESULTS = [
+  { id: 701, exam_id: 1, section_id: 31, school_year: SY },
+  { id: 702, exam_id: 2, section_id: 32, school_year: SY },
+];
+const RESULT_STUDENTS = [
+  { id: 1, result_id: 701, student_id: 1, scan_source: "scan" },
+  { id: 2, result_id: 701, student_id: 2, scan_source: "scan" },
+  { id: 3, result_id: 702, student_id: 3, scan_source: "manual" },
+];
+
+test("the super admin sees which exams hold scanned results", async ({ page }) => {
+  await installSupabaseMock(
+    page,
+    {
+      sms_users: [me("super admin")],
+      sms_exams: EXAMS,
+      sms_subject_schedules: [],
+      sms_exam_results: RESULTS,
+      sms_exam_result_students: RESULT_STUDENTS,
+    },
+    { announcement_unread_count: () => 0 },
+  );
+  await page.goto("/teacher/examinations/exam");
+
+  const scannedRow = page.getByRole("row").filter({ hasText: "English 5 — shared by a colleague" });
+  await expect(scannedRow.getByText("Scanned · 2")).toBeVisible();
+  await expect(scannedRow.getByText("Scanned · 2")).toHaveAttribute(
+    "title",
+    /2 learners in 1 section/,
+  );
+  // Hand-encoded only: no badge.
+  const encodedRow = page.getByRole("row").filter({ hasText: "Music 6 — MAPEH" });
+  await expect(encodedRow).toBeVisible();
+  await expect(encodedRow.getByText(/Scanned ·/)).toHaveCount(0);
+});
+
+test("a school head does not get the scanned badge", async ({ page }) => {
+  await installSupabaseMock(
+    page,
+    {
+      sms_users: [me("school_head")],
+      sms_exams: EXAMS,
+      sms_subject_schedules: [],
+      sms_exam_results: RESULTS,
+      sms_exam_result_students: RESULT_STUDENTS,
+    },
+    { announcement_unread_count: () => 0 },
+  );
+  await page.goto("/teacher/examinations/exam");
+  await expect(page.getByText("English 5 — shared by a colleague")).toBeVisible();
+  await expect(page.getByText(/Scanned ·/)).toHaveCount(0);
+});
