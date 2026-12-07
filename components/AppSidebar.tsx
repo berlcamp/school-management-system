@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2 } from "lucide-react";
+import { EyeOff, Loader2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -145,7 +145,13 @@ function NavSection({
                     ) : (
                       <item.icon className={active ? "text-emerald-400" : undefined} />
                     )}
-                    <span>{item.title}</span>
+                    <span className={item.hidden ? "opacity-60" : undefined}>{item.title}</span>
+                    {item.hidden && (
+                      <EyeOff
+                        className="ml-auto !size-3.5 opacity-60 group-data-[collapsible=icon]:hidden"
+                        aria-label="Hidden for everyone else"
+                      />
+                    )}
                     {!!item.badge && (
                       <Badge
                         variant="destructive"

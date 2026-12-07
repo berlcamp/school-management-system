@@ -66,6 +66,11 @@ export interface NavItem {
   icon: typeof Home;
   /** Count of items waiting on the user, drawn as a badge beside the title. */
   badge?: number;
+  /**
+   * Hidden for everyone at Module Settings → Sidebar Menu (244). Only ever set
+   * on the super admin's menu, which keeps the link so it can be found again.
+   */
+  hidden?: boolean;
 }
 
 interface ModuleItem {
@@ -114,6 +119,12 @@ export interface NavContext {
    * not in the map keeps the built-in behaviour. Omitted = built-in menu.
    */
   overrides?: ReadonlyMap<string, boolean>;
+  /**
+   * Menu urls a super admin has hidden for everyone (244). Dropped from every
+   * role's menu, whatever `overrides` says; the super admin's own menu keeps
+   * them, marked `hidden`. Omitted = nothing hidden.
+   */
+  hiddenItems?: ReadonlySet<string>;
 }
 
 export function buildNavSections(ctx: NavContext): NavSection[] {
@@ -914,11 +925,23 @@ export function buildNavSections(ctx: NavContext): NavSection[] {
     ? applyMenuOverrides(sections, ctx.overrides)
     : sections;
 
+  const hiddenItems = ctx.hiddenItems ?? new Set<string>();
+  const applyHidden = (items: NavItem[]): NavItem[] =>
+    hiddenItems.size === 0
+      ? items
+      : userType === "super admin"
+        ? items.map((item) =>
+            isHideable(item.url) && hiddenItems.has(item.url) ? { ...item, hidden: true } : item,
+          )
+        : items.filter((item) => !isHideable(item.url) || !hiddenItems.has(item.url));
+
   return withOverrides
     .map((section) => ({
       ...section,
-      items: withoutNeedsReview(withoutSbfp(section.items)).filter(
-        (item) => item.url !== "/sbfp-viewer" || canOpenSbfpOverview(userType),
+      items: applyHidden(
+        withoutNeedsReview(withoutSbfp(section.items)).filter(
+          (item) => item.url !== "/sbfp-viewer" || canOpenSbfpOverview(userType),
+        ),
       ),
     }))
     .filter((section) => section.show && section.items.length > 0)
@@ -965,6 +988,15 @@ const NOT_IN_MATRIX = new Set([
   "/division/module-settings",
   "/division/permissions",
 ]);
+
+/**
+ * Whether a page may be hidden for everyone at Module Settings → Sidebar Menu
+ * (244): the same pages Role Permissions offers, so Home, the Help Desk and the
+ * super admin's own pages can never be hidden.
+ */
+export function isHideable(url: string): boolean {
+  return !NOT_IN_MATRIX.has(url);
+}
 
 export interface MenuCatalogueItem {
   url: string;

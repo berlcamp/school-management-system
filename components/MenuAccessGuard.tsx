@@ -2,12 +2,15 @@
 
 import { ModuleAccessDenied } from "@/components/ModuleAccessDenied";
 import { useMenuAccess } from "@/hooks/useMenuAccess";
+import { useMenuVisibility } from "@/hooks/useMenuVisibility";
+import { useAppSelector } from "@/lib/redux/hook";
 import { menuItemForPath } from "@/lib/nav/buildNavSections";
 import { usePathname } from "next/navigation";
 
 /**
  * Refuses a page a super admin has switched OFF for the signed-in user's staff
- * type at Role Permissions (migration 232). The page is matched to its menu
+ * type at Role Permissions (migration 232), or hidden for everyone at Module
+ * Settings → Sidebar Menu (244; the super admin alone may still open it). The page is matched to its menu
  * entry (the longest menu URL it sits under), so switching off Sections also
  * closes a section's own page.
  *
@@ -25,9 +28,14 @@ import { usePathname } from "next/navigation";
 export function MenuAccessGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { overrides } = useMenuAccess();
+  const { hidden } = useMenuVisibility();
+  const isSuperAdmin = useAppSelector((state) => state.user.user?.type) === "super admin";
 
   const item = menuItemForPath(pathname);
-  if (item !== null && overrides.get(item) === false) {
+  if (
+    item !== null &&
+    (overrides.get(item) === false || (!isSuperAdmin && hidden.has(item)))
+  ) {
     return <ModuleAccessDenied />;
   }
   return <>{children}</>;

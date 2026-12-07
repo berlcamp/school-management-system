@@ -9,6 +9,7 @@ import { useDesignations } from "@/hooks/useDesignations";
 import { useDivisionAuthorStatus } from "@/hooks/useDivisionAuthorStatus";
 import { useHelpdeskAccess, useHelpdeskCounts } from "@/hooks/useHelpdesk";
 import { useMenuAccess } from "@/hooks/useMenuAccess";
+import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import { useNeedsReviewEnabled } from "@/hooks/useNeedsReviewEnabled";
 import { useSbfpEnabled } from "@/hooks/useSbfpEnabled";
 import { isRegionAccount } from "@/lib/constants/userTypes";
@@ -33,7 +34,8 @@ const hasRequestsMenu = (type?: string | null) =>
 /**
  * The sidebar's groups and links for the signed-in user: their active role,
  * their designations at the active school (216), the tutor flag and the Role
- * Permissions a super admin has set for their type (232). The sidebar renders
+ * Permissions a super admin has set for their type (232) and the pages hidden
+ * for everyone at Module Settings → Sidebar Menu (244). The sidebar renders
  * it, and the role dialog on the avatar menu lists the same thing, so "what can
  * I open" is answered in one place. The menu itself is built by the pure
  * `buildNavSections()`; this hook only gathers its inputs.
@@ -61,6 +63,7 @@ export function useNavSections({ withCounts = false }: { withCounts?: boolean } 
   const sbfp = useSbfpEnabled();
   const needsReview = useNeedsReviewEnabled();
   const { overrides } = useMenuAccess();
+  const { hidden: hiddenItems } = useMenuVisibility();
   const divisionRights = useDivisionAuthorStatus();
 
   const pendingAdjustments = usePendingAdjustmentCount(
@@ -84,5 +87,6 @@ export function useNavSections({ withCounts = false }: { withCounts?: boolean } 
     divisionAuthoring:
       divisionRights.isAuthorized || divisionRights.mayAddCompetencies,
     overrides,
+    hiddenItems,
   });
 }
